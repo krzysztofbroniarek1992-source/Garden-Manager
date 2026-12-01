@@ -288,3 +288,16 @@ wymianie bazy nie odtwarza się rzekomego STOP. Ścieżka odzyskania to trwałe
 zamknięcie aktualnego pomiaru, a potem jawnie potwierdzona korekta. Jeśli
 magazyn znów jest dostępny, potwierdzony token oraz skuteczny STOP muszą
 zapisać się razem. Nie ma obejścia quota przez rozdzielenie zapisów.
+
+### Uzgadnianie równoległych decyzji (dowód v2)
+
+Jeżeli wcześniejsze całe decyzje mają rozbieżne wyniki, nowy plan rekonstruuje
+każdą w jej własnym kontekście. Zakres domyka wszystkie wcześniej zweryfikowane
+źródła, nawet gdy należą do starszej granicy wspólnej historii. Każdy członek
+wymaga dyspozycji. Dla członka bez własnej rozbieżności finansowej dopuszcza się
+jawne zachowanie dokładnego wyniku już zweryfikowanej decyzji grupowej.
+
+Weryfikator korzysta z pamięci obliczeń tylko w ramach jednego przejścia.
+Odrzuca cykle oraz limity 24 zagnieżdżeń, 128 decyzji i łączny rozmiar dowodów
+powyżej limitu historii. Jedno wcześniejsze rozstrzygnięcie obejmujące tylko
+finansowy fragment, bez bieżącego konfliktu, nadal wymaga punktu B.

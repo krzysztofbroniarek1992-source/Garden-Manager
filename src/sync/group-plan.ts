@@ -64,7 +64,7 @@ function parents(change: Mutation): string[] {
  * Writes after the cut expand all overlapping groups. References whose writes
  * are entirely in the cut are prerequisites, not records to overwrite. */
 export function planResolutionGroup(log: ReplicaLog, seed: string, at: Vector = log.known,
-  version: 1 | 2 = 1) {
+  version: 1 | 2 = 1, expand?: (operation: Operation) => readonly Operation[]) {
   if (!dominates(log.known, at)) throw new SyncError("PRECONDITION", "Brak historii planu grupy.");
   const frontier = recordView(log, seed, at);
   if (frontier.status !== "conflict") throw new SyncError("PRECONDITION", "Rekord nie ma konfliktu w tym kontekście.");
@@ -166,33 +166,50 @@ export function planResolutionGroup(log: ReplicaLog, seed: string, at: Vector = 
       if (queue.length > 2 * syncLimits.changes)
         throw new SyncError("LIMIT", "Przekroczono limit grafu uzgodnienia.");
     };
-    for (let index = 0; index < queue.length; index++) {
-      const key = queue[index];
+    const operationsToVisit: Operation[] = [];
+    const queuedOperations = new Set<string>();
+    const enqueueOperation = (operation: Operation) => {
+      if (queuedOperations.has(operation.id)) return;
+      if (!covers(at, operation)) throw new SyncError("INVALID", "Źródło grupy wykracza poza kontekst.");
+      queuedOperations.add(operation.id);
+      operationsToVisit.push(operation);
+    };
+    const reference = (row: Mutation) => {
+      for (const parent of parents(row)) {
+        recordReference(row.key, parent);
+        enqueue(parent);
+      }
+    };
+    let nextKey = 0, nextOperation = 0;
+    while (nextKey < queue.length || nextOperation < operationsToVisit.length) {
+      if (targets.size >= syncLimits.changes)
+        throw new SyncError("LIMIT", "Grupa przekracza limit jednej operacji.");
+      if (nextOperation < operationsToVisit.length) {
+        const operation = operationsToVisit[nextOperation++];
+        const changes = groupBusinessWrites(operation);
+        const id = dotId(operation);
+        evidence.set(id, operation);
+        if (changes.length > 1) groups.set(id, operation);
+        for (const change of changes) {
+          targets.add(change.key);
+          enqueue(change.key);
+          reference(change);
+        }
+        // A prior decision is itself atomic, including the original source
+        // groups it acknowledged. A newer stable cut must not hide them.
+        for (const prior of expand?.(operation) ?? []) enqueueOperation(prior);
+        continue;
+      }
+      const key = queue[nextKey++];
       queued.delete(key);
       const member = targets.has(key);
       visited.set(key, member ? "member" : "dependency");
-      if (targets.size >= syncLimits.changes)
-        throw new SyncError("LIMIT", "Grupa przekracza limit jednej operacji.");
-      const reference = (row: Mutation) => {
-        for (const parent of parents(row)) {
-          recordReference(key, parent);
-          enqueue(parent);
-        }
-      };
       if (!member) {
         reference({ key, before: null, after: recordView(log, key, cut).value });
         continue;
       }
       for (const row of writes.get(key) ?? []) {
-        if (covers(cut, row.operation)) continue;
-        const id = dotId(row.operation);
-        evidence.set(id, row.operation);
-        if (row.changes.length > 1) groups.set(id, row.operation);
-        for (const change of row.changes) {
-          targets.add(change.key);
-          enqueue(change.key);
-        }
-        reference(row.change);
+        if (!covers(cut, row.operation)) enqueueOperation(row.operation);
       }
     }
   }
@@ -201,7 +218,9 @@ export function planResolutionGroup(log: ReplicaLog, seed: string, at: Vector = 
     return {
       key,
       view,
-      base: recordView(log, key, cut),
+      base: version === 2 && view.heads.length > 1
+        ? coherentRecordBase({ ...log, operations }, key, view.heads.map(originOf))
+        : recordView(log, key, cut),
       rootOperations: (writes.get(key) ?? []).filter(({ operation, change }) =>
         !operation.resolution && change.before === null && change.after !== null).map(row => row.operation.id).sort(),
       alternatives: view.heads.map(dot => {

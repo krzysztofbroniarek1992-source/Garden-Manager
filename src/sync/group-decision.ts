@@ -24,7 +24,7 @@ export interface GroupDecisionRequest {
   members: MemberIntent[];
 }
 interface GroupEvidence {
-  version: 1;
+  version: 1 | 2;
   id: string;
   seed: string;
   token: string;
@@ -77,7 +77,7 @@ export function validateGroupRequest(value: unknown): asserts value is GroupDeci
 export function validateGroupEvidence(value: unknown): asserts value is GroupEvidence {
   canonical(value);
   exact(value, ["version", "id", "seed", "token", "rationale", "at", "members", "sources"]);
-  if (value.version !== 1 || !id(value.id) || !text(value.seed, syncLimits.key) || !text(value.token, 8192) ||
+  if ((value.version !== 1 && value.version !== 2) || !id(value.id) || !text(value.seed, syncLimits.key) || !text(value.token, 8192) ||
     !integer(value.at) || !text(value.rationale, 2000) || !Array.isArray(value.sources) ||
     value.sources.length > syncLimits.operations || !value.sources.every(id) ||
     new Set(value.sources).size !== value.sources.length) invalid("Nieprawidłowy dowód grupy.");
@@ -86,7 +86,7 @@ export function validateGroupEvidence(value: unknown): asserts value is GroupEvi
 export const hasGroupDecision = (operation: Operation) => operation.changes.some(change => isGroupDecisionKey(change.key));
 export type GroupScope = ReturnType<typeof planResolutionGroup>;
 
-function scopeForEvidence(log: ReplicaLog, operation: Operation) {
+function scopeForEvidence(log: ReplicaLog, operation: Operation, verifier: GroupVerifier) {
   const proofs = operation.changes.filter(change => isGroupDecisionKey(change.key));
   const change = proofs[0];
   if (!operation.resolution || proofs.length !== 1 || change.before !== null) return invalid("Brak jednego dowodu grupy.");
@@ -94,7 +94,7 @@ function scopeForEvidence(log: ReplicaLog, operation: Operation) {
   validateGroupEvidence(evidence);
   if (evidence.id !== operation.id || change.key !== groupDecisionKey(operation.id))
     invalid("Inna tożsamość operacji i dowodu.");
-  const scope = planResolutionGroup(log, evidence.seed, operation.context);
+  const scope = verifier.plan(evidence.seed, operation.context, evidence.version);
   if (scope.token !== evidence.token || !same(scope.sources.map(source => source.id), evidence.sources))
     invalid("Zmieniono zakres lub źródło grupy.");
   if (!same(operation.changes.filter(change => change.key !== groupDecisionKey(operation.id)).map(change => change.key),
@@ -102,13 +102,17 @@ function scopeForEvidence(log: ReplicaLog, operation: Operation) {
   return { evidence, scope };
 }
 
-function checkedSources(data: Data, log: ReplicaLog, scope: GroupScope) {
+function checkedSources(data: Data, log: ReplicaLog, scope: GroupScope, proof: GroupEvidence, verifier: GroupVerifier) {
   if (!scope.groups.length) blocked("Plan nie zawiera starszej wielorekordowej operacji.");
   for (const operation of scope.sources) {
-    if (hasGroupDecision(operation)) blocked("Wcześniejsza decyzja całej grupy wymaga odrębnego uzgodnienia obu dowodów.");
+    if (hasGroupDecision(operation)) {
+      if (proof.version === 1) blocked("Dowód pierwszej wersji nie obejmuje wcześniejszych decyzji grup.");
+      verifier.verify(operation);
+      continue;
+    }
     if (hasFinancialDecision(operation)) {
       const prior = verifyFinancialEvidence(log, operation);
-      if (!same(reconstructFinancialResult(data, prior, log), prior.result))
+      if (!same(reconstructFinancialResult(data, prior, log, new Map(), 0, verifier.financialSource), prior.result))
         invalid("Starsza decyzja finansowa nie odpowiada źródłowemu dowodowi.");
       continue;
     }
@@ -135,10 +139,10 @@ function checkedSources(data: Data, log: ReplicaLog, scope: GroupScope) {
   }
 }
 
-function outcomes(data: Data, log: ReplicaLog, scope: GroupScope, proof: GroupEvidence) {
+function outcomes(data: Data, log: ReplicaLog, scope: GroupScope, proof: GroupEvidence, verifier: GroupVerifier) {
   const keys = scope.records.map(v => v.key);
   if (!same(proof.members.map(v => v.key), keys)) return invalid("Brak dyspozycji lub podano rekord spoza planu.");
-  checkedSources(data, log, scope);
+  checkedSources(data, log, scope, proof, verifier);
   const known = new Map(log.operations.map(operation => [dotId(operation), operation]));
   const financial = new Map<string, FinancialEvidence>();
   const changes = scope.records.map((record, index): Mutation => {
@@ -152,6 +156,13 @@ function outcomes(data: Data, log: ReplicaLog, scope: GroupScope, proof: GroupEv
       blocked("Niezależne korzenie wymagają potwierdzenia tożsamości: " + record.key);
     let result: Json;
     if (kind === "visits" || kind === "expenses") {
+      if (proof.version === 2 && member.kind === "retain" && record.view.status === "value") {
+        const prior = record.view.heads.map(head => verifier.financialSource(known.get(dotId(head))!, record.key))
+          .find(e => e && same(e.result, record.view.value));
+        if (!prior) return blocked("Zachowanie finansów wymaga potwierdzonego wyniku wcześniejszej decyzji grupy.");
+        financial.set(record.key, prior);
+        return { key: record.key, before: record.view.value, after: record.view.value };
+      }
       if (member.kind !== "financial" || !conflict ||
         (kind === "visits" ? "visit" : "expense") !== member.intent.kind)
         return blocked("Każda zmiana finansów wymaga własnego zweryfikowanego konfliktu i jawnej intencji.");
@@ -160,7 +171,7 @@ function outcomes(data: Data, log: ReplicaLog, scope: GroupScope, proof: GroupEv
         ...financialSources(log, record.key, scope.context),
         at: proof.at, rationale: proof.rationale, intent: member.intent, result: null,
       };
-      e.result = reconstructFinancialResult(data, e, log);
+      e.result = reconstructFinancialResult(data, e, log, new Map(), 0, verifier.financialSource);
       financial.set(record.key, e);
       result = e.result;
     } else if ((basicKinds as readonly string[]).includes(kind)) {
@@ -185,27 +196,71 @@ function outcomes(data: Data, log: ReplicaLog, scope: GroupScope, proof: GroupEv
   return { changes, financial };
 }
 
+type VerifiedGroup = ReturnType<typeof outcomes> & { evidence: GroupEvidence; scope: GroupScope };
+
+/** Memoized per verification, never accepted from the wire or persisted as
+ * authority. Each expansion uses its decision's strictly earlier frontier. */
+class GroupVerifier {
+  private results = new Map<string, VerifiedGroup>();
+  private visiting = new Set<string>();
+  private bytes = 0;
+
+  constructor(private data: Data, private log: ReplicaLog) {}
+
+  plan(seed: string, context = this.log.known, version: 1 | 2 = 2): GroupScope {
+    return planResolutionGroup(this.log, seed, context, version, operation =>
+      hasGroupDecision(operation) ? this.verify(operation).scope.sources : []);
+  }
+
+  financialSource = (operation: Operation, key: string): FinancialEvidence | undefined =>
+    hasGroupDecision(operation) ? this.verify(operation).financial.get(key) : undefined;
+
+  verify(operation: Operation): VerifiedGroup {
+    if (this.visiting.has(operation.id)) return invalid("Cykliczny dowód decyzji grupy.");
+    const saved = this.results.get(operation.id);
+    if (saved) return saved;
+    if (this.visiting.size >= 24 || this.results.size + this.visiting.size >= 128)
+      throw new SyncError("LIMIT", "Historia grup wymaga osobnego uzgodnienia limitu dowodów.");
+    this.bytes += new TextEncoder().encode(canonical(operation)).byteLength;
+    if (this.bytes > syncLimits.historyBytes)
+      throw new SyncError("LIMIT", "Przekroczono rozmiar rekonstruowanych dowodów grup.");
+    this.visiting.add(operation.id);
+    try {
+      const { evidence, scope } = scopeForEvidence(this.log, operation, this);
+      const computed = outcomes(this.data, this.log, scope, evidence, this);
+      if (!same(computed.changes, operation.changes.filter(c => !isGroupDecisionKey(c.key))))
+        invalid("Wynik nie odpowiada pełnej zweryfikowanej intencji grupy.");
+      const result = { ...computed, evidence, scope };
+      this.results.set(operation.id, result);
+      return result;
+    } finally {
+      this.visiting.delete(operation.id);
+    }
+  }
+}
+
+export function previewGroupScope(data: Data, log: ReplicaLog, seed: string) {
+  return new GroupVerifier(data, log).plan(seed);
+}
+
 export function buildGroupChanges(data: Data, log: ReplicaLog, request: GroupDecisionRequest, scope: GroupScope, at: number) {
   const proof: GroupEvidence = {
-    version: 1, id: request.id, seed: scope.seed, token: scope.token, rationale: request.rationale, at,
+    version: 2, id: request.id, seed: scope.seed, token: scope.token, rationale: request.rationale, at,
     members: [...request.members].sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0),
     sources: scope.sources.map(operation => operation.id),
   };
-  const { changes } = outcomes(data, log, scope, proof);
+  const { changes } = outcomes(data, log, scope, proof, new GroupVerifier(data, log));
   return [...changes, { key: groupDecisionKey(request.id), before: null, after: json(proof) }];
 }
 export function verifyGroupDecision(data: Data, log: ReplicaLog, operation: Operation) {
-  const { evidence, scope } = scopeForEvidence(log, operation);
-  const { changes, financial } = outcomes(data, log, scope, evidence);
-  if (!same(changes, operation.changes.filter(c => !isGroupDecisionKey(c.key))))
-    invalid("Wynik nie odpowiada pełnej zweryfikowanej intencji grupy.");
-  return { evidence, scope, changes, financial };
+  return new GroupVerifier(data, log).verify(operation);
 }
 
 /** A receiver may already have applied some source groups in earlier sessions.
  * All remaining sources must fit exactly in the verified write set. */
 export function applyGroupDecision(data: Data, log: ReplicaLog, materialized: ReplicaLog, settled: Set<string>, operation: Operation) {
-  const { scope, changes, financial } = verifyGroupDecision(data, log, operation);
+  const verifier = new GroupVerifier(data, log);
+  const { scope, changes, financial } = verifier.verify(operation);
   const allowed = new Set(changes.map(change => change.key));
   const pending = log.operations.filter(source => covers(operation.context, source) && !settled.has(dotId(source)) &&
     groupBusinessWrites(source).some(change => allowed.has(change.key)));
@@ -229,7 +284,7 @@ export function applyGroupDecision(data: Data, log: ReplicaLog, materialized: Re
   }
   const basic = new Map(changes.filter(change => !financial.has(change.key)).map(change => [change.key, change.after]));
   let next = basic.size ? applyBasic(data, basic) : data;
-  for (const e of financial.values()) next = applyFinancialEvidence(next, log, e);
+  for (const e of financial.values()) next = applyFinancialEvidence(next, log, e, verifier.financialSource);
   validateData(next);
   const actual = businessRecords(next);
   for (const change of changes) if (!same(actual.get(change.key) ?? null, change.after))

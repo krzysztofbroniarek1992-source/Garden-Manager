@@ -242,7 +242,7 @@ describe("owned local time closures in three independent persistent IndexedDB st
     await send(a, b); await send(b, c);
     expect(await c.repo.read()).toEqual(current);
   }, 60000);
-  it.each(["tampered", "parallel"] as const)("keeps %s group proofs from partially applying", async scenario => {
+  it.each(["tampered", "parallel", "triple"] as const)("keeps %s group proofs from partially applying", async scenario => {
     const { a, b, c } = await base();
     const client = { id: "group-review-client", name: "Synthetic proof", phone: "", email: "", notes: "" };
     await a.repo.command(s => { s.startTimer("visit"); s.saveClient(client, null); }, () => 1000);
@@ -277,17 +277,49 @@ describe("owned local time closures in three independent persistent IndexedDB st
       expect(await c.repo.read()).toEqual(before);
     } else {
       const right = await review(b, 6500);
+      const third = scenario === "triple" ? await review(c, 6700) : null;
       await send(a,b); await send(b,c);
       const competing = (await c.repo.readSyncReceiver())!.receipts.filter(r => [left.request.id, right.request.id].includes(r.operation.id));
       expect(competing).toHaveLength(2);
       expect(competing.every(r => r.stage === "conflict" && r.appliedRevision === null)).toBe(true);
       const current = await data(c);
-      expect(current.clients.some(v => v.id === client.id)).toBe(false);
-      expect((await job(c)).seconds).toBe(3600);
+      expect(current.clients.some(v => v.id === client.id)).toBe(!!third);
+      expect((await job(c)).seconds).toBe(third ? 6700 : 3600);
       expect((await job(a)).seconds).toBe(6000);
       expect((await job(b)).seconds).toBe(6500);
       await restart(c);
       expect(recordView(await log(c), "visits/visit").status).toBe("conflict");
+
+      const plan = await c.repo.previewSyncGroupConflict("visits/visit");
+      const prior = [left.request.id, right.request.id, ...(third ? [third.request.id] : [])];
+      expect(plan.groups.filter(o => prior.includes(o.id))).toHaveLength(prior.length);
+      expect(plan.records.find(r => r.key === "visits/visit")?.base.value)
+        .toMatchObject({ job: { seconds: 3600 } });
+      const decision: GroupDecisionRequest = {
+        id: crypto.randomUUID(), seed: plan.seed, token: plan.token, stateRevision: plan.stateRevision,
+        rationale: "Synthetic subsequent group decision",
+        members: [{ key: "clients/group-review-client", kind: "retain" },
+          { key: "visits/visit", kind: "financial", evidenceId: crypto.randomUUID(),
+            intent: { kind: "visit", basisOperationId: left.request.id, labor: { kind: "source" },
+              time: { kind: "seconds", seconds: 6300 }, payments: [] } }],
+      };
+      const receipt = await c.repo.resolveSyncGroupConflict(decision);
+      await restart(c);
+      expect(await c.repo.resolveSyncGroupConflict(decision)).toEqual(receipt);
+      const originalA = (await log(c)).operations.find(o => o.id === left.request.id);
+      const originalB = (await log(c)).operations.find(o => o.id === right.request.id);
+      await send(c,b); await send(b,a);
+      for (const r of [a,b,c]) {
+        expect((await job(r)).seconds).toBe(6300);
+        expect((await data(r)).clients.filter(v => v.id === client.id)).toEqual([client]);
+        expect((await log(r)).operations.find(o => o.id === left.request.id)).toEqual(originalA);
+        expect((await log(r)).operations.find(o => o.id === right.request.id)).toEqual(originalB);
+      }
+      const history = (await c.repo.readSyncReceiver())!.receipts.filter(r => [left.request.id, right.request.id].includes(r.operation.id));
+      expect(history.every(r => r.stage === "resolved" && r.appliedRevision === null && r.resolvedBy === decision.id)).toBe(true);
+      const unchanged = await data(a);
+      await send(a,b); await send(b,c); await send(c,b); await send(b,a);
+      expect(await data(a)).toEqual(unchanged);
     }
   }, 60000);
   it("does not turn equally named same-ID companion roots into common history", async () => {

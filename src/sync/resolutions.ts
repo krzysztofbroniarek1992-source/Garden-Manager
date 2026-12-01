@@ -26,8 +26,10 @@ function chosen(e:FinancialEvidence) {
 }
 /** No arbitrary target is trusted. Every receiver rebuilds the result from the
  * same bounded intent and immutable source evidence, without running commands. */
+export type VerifiedGroupFinancial = (operation: Operation, key: string) => FinancialEvidence | undefined;
+
 export function reconstructFinancialResult(data:Data,e:FinancialEvidence,log?:ReplicaLog,
-  checked=new Map<string,Json>(),depth=0):Json {
+  checked=new Map<string,Json>(),depth=0,groupFinancial?:VerifiedGroupFinancial):Json {
   if(depth>64)throw new SyncError("LIMIT","Historia decyzji wymaga kontrolowanego archiwum; nie usunięto audytu.");
   const cached=checked.get(e.id);if(cached)return cached;
   if(!e.baseAvailable || e.base===null || e.sources.some(s=>s.after===null))
@@ -35,9 +37,12 @@ export function reconstructFinancialResult(data:Data,e:FinancialEvidence,log?:Re
   for(const s of e.sources) {
     validateFinanceValue(data,e.key,s.after);
     const op=log?.operations.find(o=>o.id===s.operationId);
+    const group = op && groupFinancial?.(op, e.key);
+    if (group && (group.key !== e.key || !same(group.result, s.after)))
+      throw new SyncError("INVALID", "Wcześniejsza decyzja grupy ma inny wynik finansowy.");
     if(op&&hasFinancialDecision(op)) {
       const prior=verifyFinancialEvidence(log!,op);
-      if(prior.key!==e.key||!same(reconstructFinancialResult(data,prior,log,checked,depth+1),s.after))
+      if(prior.key!==e.key||!same(reconstructFinancialResult(data,prior,log,checked,depth+1,groupFinancial),s.after))
         throw new SyncError("INVALID","Poprzednia decyzja nie odpowiada pełnemu audytowi.");
     }
   }
@@ -62,7 +67,7 @@ export function reconstructFinancialResult(data:Data,e:FinancialEvidence,log?:Re
     };
     for(const source of e.sources) {
       const op=log?.operations.find(o=>o.id===source.operationId);
-      if(!op||!hasFinancialDecision(op)) {
+      if(!op||!hasFinancialDecision(op)&&!groupFinancial?.(op,e.key)) {
         validateSourceApprovalTransition(source.before as unknown as VisitUnit|null,source.after as unknown as VisitUnit);
         validateSourceHistoryTransition(source.before as unknown as VisitUnit|null,source.after as unknown as VisitUnit);
       }
@@ -166,8 +171,8 @@ export function financialAncestors(log:ReplicaLog,o:Operation,settled:Set<string
 export function applyFinancialDecision(data:Data,log:ReplicaLog,o:Operation):Data {
   return applyFinancialEvidence(data,log,verifyFinancialEvidence(log,o));
 }
-export function applyFinancialEvidence(data:Data,log:ReplicaLog,e:FinancialEvidence):Data {
-  const result=reconstructFinancialResult(data,e,log);
+export function applyFinancialEvidence(data:Data,log:ReplicaLog,e:FinancialEvidence,groupFinancial?:VerifiedGroupFinancial):Data {
+  const result=reconstructFinancialResult(data,e,log,new Map(),0,groupFinancial);
   if(!same(result,e.result))throw new SyncError("INVALID","Wynik decyzji nie wynika ze zweryfikowanej intencji.");
   const {id,kind}=keyParts(e.key);
   let next=structuredClone(data);

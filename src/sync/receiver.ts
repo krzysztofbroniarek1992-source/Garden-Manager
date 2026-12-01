@@ -1,4 +1,4 @@
-import { applyGroupDecision, buildGroupChanges, hasGroupDecision, validateGroupEvidence, validateGroupRequest, verifyGroupDecision, type GroupDecisionRequest } from "./group-decision";
+import { applyGroupDecision, buildGroupChanges, hasGroupDecision, previewGroupScope, validateGroupEvidence, validateGroupRequest, verifyGroupDecision, type GroupDecisionRequest } from "./group-decision";
 import { groupBusinessWrites, groupDecisionKey, planResolutionGroup } from "./group-plan";
 import { timeBranch } from "./time-branch-model";
 import { applyTimeBranch } from "./time-branches";
@@ -297,7 +297,7 @@ function resolutionAncestors(c: ReceiverContext, o: Operation, ids: Set<string>)
   const ancestors=pendingAncestors(c,o,ids), keys=new Set(o.changes.map(x=>x.key));
   for (const key of keys) {
     if (recordView(c.journal.log, key, o.context).status !== "conflict") continue;
-    const scope = planResolutionGroup(c.journal.log, key, o.context);
+    const scope = planResolutionGroup(c.journal.log, key, o.context, 2);
     if (scope.groups.length && scope.records.some(record => !keys.has(record.key)))
       throw new ApplyBlocked("domain", "ATOMIC_GROUP: Rozstrzygnięcie nie obejmuje wszystkich członków grupy.");
   }
@@ -563,14 +563,14 @@ export function decideConflict(c: ReceiverContext, decision:ConflictDecision) {
 /** Local conscious action only. A retry with the same UUID and exact request
  * returns its durable original result. A stale token never creates a new op. */
 function requireSingleFinancialScope(log: ReplicaLog, key: string, context = log.known) {
-  const scope = planResolutionGroup(log, key, context);
+  const scope = planResolutionGroup(log, key, context, 2);
   if (scope.groups.length)
     throw new ApplyBlocked("domain", "ATOMIC_GROUP: Ta decyzja wymaga jawnego uzgodnienia całej grupy.");
 }
 
 export function previewGroupConflict(c: ReceiverContext, seed: string) {
   requireActive(c);
-  const scope = planResolutionGroup(c.journal.log, seed);
+  const scope = previewGroupScope(c.data, c.journal.log, seed);
   const current = businessRecords(c.data);
   return {
     ...scope,
@@ -587,7 +587,7 @@ export function decideGroupConflict(c: ReceiverContext, request: GroupDecisionRe
     if (!same(old.request, request)) throw new SyncError("EQUIVOCATION", "UUID decyzji grupy ma inną treść.");
     return { operationId: request.id, stateRevision: old.stateRevision };
   }
-  const scope = planResolutionGroup(c.journal.log, request.seed);
+  const scope = previewGroupScope(c.data, c.journal.log, request.seed);
   if (scope.token !== request.token || c.revision !== request.stateRevision)
     fail("Plan grupy zmienił się. Sprawdź aktualne warianty.");
   const changes = buildGroupChanges(c.data, c.journal.log, request, scope, Date.now());

@@ -765,3 +765,12 @@ pominięcie członka oraz identyczny zakres przy odwróconej kolejności dostawy
 Granica wspólnej historii gałęzi pomiaru dla nowego planu nie obejmuje wiedzy
 odziedziczonej dopiero w dowodzie gałęzi. Wersja 1 pozostaje dostępna do
 odtworzenia dawnych dowodów.
+
+### Wznowienie 5c2c / A2 — równoległe decyzje grupowe
+
+A1 b990b16d przeszedł TypeScript, sync, jednostkowe i diff-check. Nowy dowód
+v2 rekonstruuje wcześniejsze decyzje w ich własnym kontekście i uwzględnia
+wszystkie ich źródła. Stare dowody v1 pozostają odczytywane według wersji 1
+planera. Wspólny nierozstrzygnięty front nie jest bazą. Jawna decyzja dla
+wszystkich członków przechodzi ten sam atomowy zapis i kontrolę receipts.
+Regresje odtwarzają dwie i trzy równoległe decyzje oraz dalsze uzgodnienie.
