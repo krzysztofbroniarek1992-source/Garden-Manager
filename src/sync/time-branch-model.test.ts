@@ -45,11 +45,13 @@ describe("owned time branches: receipt context does not silently resolve record 
     expect(log.operations).toHaveLength(result.log.operations.length-1);
   });
   it("forwards the original branch through B to C, waits for predecessors and safely deduplicates",()=>{
-    const {result,branch}=fixture(),op=result.operation!;
-    let b=receive(newLog(origins[1]),result.log.operations.filter(o=>o.origin!==origins[1]));
+    const {result,branch,root,remote}=fixture(),op=result.operation!;
+    const source=appendLocal(receive(newLog(origins[1]),root.log.operations),remote.changes,{id:remote.id});
+    expect(source.operation).toEqual(remote); // B already owns this original source operation.
+    let b=receive(source.log,result.log.operations.filter(o=>o.origin!==origins[1]));
     const before=canonical(b);b=receive(b,[op]);expect(canonical(b)).toBe(before);
     let c=receive(newLog(origins[2]),[op]);expect(c.waiting).toHaveLength(1);
-    c=receive(c,[...result.log.operations].reverse());
+    c=receive(c,[...b.operations].reverse());
     expect(c.waiting).toEqual([]);
     expect(c.operations.find(o=>o.id===op.id)).toEqual(op);
     expect(recordView(c,branch.key)).toEqual(recordView(result.log,branch.key));

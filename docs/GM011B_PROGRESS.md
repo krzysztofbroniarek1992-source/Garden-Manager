@@ -600,3 +600,14 @@ rozróżnia zależności przyczynowe wiadomości od zastąpienia konkretnej gał
 pełny kontekst pozostaje oryginalny, STOP nie konsumuje obcej alternatywy.
 Pierwszy checkpoint jest modelem z testami; nie uruchamia jeszcze komend nową
 ścieżką. Następne: atomowy captureJournal, receiver i decyzja po zamknięciu.
+
+
+### Wznowienie od 7cfdb026 — naprawa fixture ORIGIN
+
+Potwierdzono niezmieniony HEAD i recenzję 7116160974. Nie odtworzono zapisanych
+fundamentów. Test relay tworzył puste B, a następnie odbierał A ze wskazaniem
+istniejącej B:1. Przywrócono rzeczywistą źródłową historię B z oryginalnym UUID;
+dodatkowa asercja sprawdza jej dokładną zgodność. C otrzymuje historię od B.
+Nie zmieniono ORIGIN, wektorów ani asercji idempotencji. Wynik wymaga CI nowego HEAD.
+Środowisko Cloud jest niedostępne/offline; prace prowadzone przez GitHub i Actions.
+Kolejny krok: atomowe captureJournal oraz receiver i decyzja po zamknięciu.
