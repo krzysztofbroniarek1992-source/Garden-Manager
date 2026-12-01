@@ -686,3 +686,14 @@ To nie zastępuje pełnej regresji nowego końcowego commitu z dodatkowym testem
 Końcowe wyniki i linki workflow są zapisywane w opisie PR #29, nadal Draft.
 Nie ukończono onboardingu grup/korzeni/CSV ani przenośnego archiwum audytu;
 blokada tych przypadków jest jawna, ale nie jest zaliczonym wdrożeniem onboardingu.
+
+### 5c2c / A — zakres całej grupy
+
+Checkpoint bazowy 5cd84db0 został zaakceptowany jako częściowy. Test starszej
+komendy START z klientem pokazuje lukę: pojedyncza decyzja na A może być zapisana,
+choć B musi zablokować fragment oryginalnej grupy. Nowy plan techniczny wyznacza
+zakres z udowodnionej wspólnej historii i zamyka go po wszystkich nakładających
+się operacjach oraz zależnościach. Zwraca oryginalne operacje, alternatywy,
+stan rodziców i klucze wymagające intencji. Nie zależy od lokalnych receipts.
+Model nie zapisuje Data. Punkt B doda kontrolowaną decyzję oraz wspólną
+transakcję, a także lokalną odmowę decyzji ograniczonej do jednego rekordu.

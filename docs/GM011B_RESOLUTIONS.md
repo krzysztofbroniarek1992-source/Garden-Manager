@@ -217,3 +217,13 @@ Dowód własnego zamknięcia wymaga dokładnie jednej zmiany visits i rzeczywist
 przejścia własnego Timer. STOP połączony z utworzeniem innego rekordu nie może
 obejść konfliktu przez wydzielenie fragmentu komendy. Pełny rollback zachowuje
 Timer, Data, journal i receiver; samodzielny ponowiony STOP jest oddzielną komendą.
+
+### Model uzgodnienia niepodzielnych grup
+
+Plan obejmuje sporny rekord i przechodnie domknięcie zapisów całych operacji po
+granicy dowiedzionej wspólnej bazy. Lista źródeł zawiera całe operacje z UUID,
+wektorami oraz before/after. Graf rozróżnia członków przeznaczonych do jawnego
+uzgodnienia i stabilnych rodziców, których stan należy sprawdzić. Token wiąże
+plan z kluczem konfliktu oraz pełnym wektorem. Odbiorca może odtworzyć ten plan
+w kontekście decyzji mimo innej kolejności dostarczenia. Niezależne korzenie
+pozostają widoczne jako brak udowodnionej bazy.

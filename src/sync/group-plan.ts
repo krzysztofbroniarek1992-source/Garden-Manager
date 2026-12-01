@@ -1,0 +1,146 @@
+import { keyParts } from "./basic";
+import { bankParents } from "./bank";
+import { canonical, covers, dominates, dotId, join, recordMutations, recordView } from "./causal";
+import { SyncError, syncLimits, type Json, type Mutation, type Operation, type ReplicaLog, type Vector } from "./model";
+import { coherentRecordBase, isDecisionKey } from "./resolution-model";
+
+export const groupDecisionKey = (id: string) => "groupDecisions/" + encodeURIComponent(id);
+export const isGroupDecisionKey = (key: string) => key.startsWith("groupDecisions/");
+export const groupBusinessWrites = (operation: Operation) => recordMutations(operation).filter(change =>
+  !isDecisionKey(change.key) && !isGroupDecisionKey(change.key) && !change.key.startsWith("localTimeBranches/"));
+
+function object(value: Json | undefined): value is Record<string, Json> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+/** References used by the existing basic, visit and bank adapters. Inspect
+ * both sides so a removal or retargeting cannot hide the previous dependency. */
+function parents(change: Mutation): string[] {
+  const { kind } = keyParts(change.key);
+  const keys = new Set<string>();
+  const add = (collection: string, id: Json | undefined) => {
+    if (typeof id === "string" && id) keys.add(collection + "/" + encodeURIComponent(id));
+  };
+  for (const value of [change.before, change.after]) {
+    if (!object(value)) continue;
+    for (const key of bankParents({ ...change, after: value })) keys.add(key);
+    if (kind === "gardens") add("clients", value.clientId);
+    if (kind === "visits" && object(value.job)) {
+      add("gardens", value.job.gardenId);
+      add("taskOccurrences", value.job.taskOccurrenceId);
+      if (Array.isArray(value.job.materials)) {
+        for (const material of value.job.materials) if (object(material)) add("materialCatalog", material.catalogId);
+      }
+    }
+    if (kind === "expenses") {
+      add("expenseCategories", value.categoryId);
+      if (Array.isArray(value.history)) {
+        for (const entry of value.history) if (object(entry)) add("expenseCategories", entry.categoryId);
+      }
+    }
+    if (kind === "shoppingItems") {
+      add("expenses", value.expenseId);
+      add("visits", value.jobId);
+    }
+    if (kind === "notes" || kind === "todos") {
+      add("clients", value.clientId);
+      add("gardens", value.gardenId);
+      add("visits", value.jobId);
+    }
+    if (kind === "reports") add("visits", value.jobId);
+  }
+  return [...keys].sort();
+}
+
+/** The graph is drawn from source writes, never from receiver receipt stages.
+ * A stable cut comes only from the seed's proven common record ancestry.
+ * Writes after the cut expand all overlapping groups. References whose writes
+ * are entirely in the cut are prerequisites, not records to overwrite. */
+export function planResolutionGroup(log: ReplicaLog, seed: string, at: Vector = log.known) {
+  if (!dominates(log.known, at)) throw new SyncError("PRECONDITION", "Brak historii planu grupy.");
+  const frontier = recordView(log, seed, at);
+  if (frontier.status !== "conflict") throw new SyncError("PRECONDITION", "Rekord nie ma konfliktu w tym kontekście.");
+  const operations = log.operations.filter(operation => covers(at, operation));
+  const sources = new Map(operations.map(operation => [dotId(operation), operation]));
+  const originOf = (dot: { origin: string; sequence: number }) => sources.get(dotId(dot))!;
+  const root = coherentRecordBase({ ...log, operations }, seed, frontier.heads.map(originOf));
+  let cut: Vector = {};
+  for (const head of root.heads) {
+    const source = originOf(head);
+    cut = join(cut, { ...source.context, [source.origin]: source.sequence });
+  }
+  const writes = new Map<string, { operation: Operation; changes: Mutation[]; change: Mutation }[]>();
+  for (const operation of operations) {
+    const changes = groupBusinessWrites(operation);
+    for (const change of changes) {
+      const row = { operation, changes, change };
+      const prior = writes.get(change.key);
+      if (prior) prior.push(row);
+      else writes.set(change.key, [row]);
+    }
+  }
+  const targets = new Set([seed]);
+  const prerequisites = new Set<string>();
+  const references = new Map<string, Set<string>>();
+  const groups = new Map<string, Operation>();
+  const evidence = new Map<string, Operation>();
+  const recordReference = (key: string, parent: string) => {
+    const related = references.get(key) ?? new Set<string>();
+    related.add(parent);
+    references.set(key, related);
+    if (writes.get(parent)?.some(source => !covers(cut, source.operation))) targets.add(parent);
+    else prerequisites.add(parent);
+  };
+  // Follow stable dependencies as well as writable members. A stable parent
+  // can itself depend on another record whose history is not in the cut.
+  const visited = new Set<string>();
+  const queue = new Set<string>(targets);
+  for (const key of queue) {
+    visited.add(key);
+    if (!targets.has(key)) {
+      const current = recordView(log, key, cut);
+      for (const parent of parents({ key, before: null, after: current.value })) {
+        recordReference(key, parent);
+        if (!visited.has(parent)) queue.add(parent);
+      }
+      continue;
+    }
+    if (targets.size > syncLimits.changes - 1) throw new SyncError("LIMIT", "Grupa przekracza limit jednej operacji.");
+    for (const row of writes.get(key) ?? []) {
+      if (covers(cut, row.operation)) continue;
+      const id = dotId(row.operation);
+      evidence.set(id, row.operation);
+      if (row.changes.length > 1) groups.set(id, row.operation);
+      for (const change of row.changes) {
+        targets.add(change.key);
+        if (!visited.has(change.key)) queue.add(change.key);
+      }
+      for (const parent of parents(row.change)) {
+        recordReference(key, parent);
+        if (!visited.has(parent)) queue.add(parent);
+      }
+    }
+  }
+  const records = [...targets].sort().map(key => {
+    const view = recordView(log, key, at);
+    return {
+      key,
+      view,
+      base: recordView(log, key, cut),
+      alternatives: view.heads.map(dot => {
+        const operation = originOf(dot);
+        return { operationId: operation.id, ...groupBusinessWrites(operation).find(change => change.key === key)! };
+      }),
+      requiresIntent: true as const,
+    };
+  });
+  const sortedOperations = (rows: Map<string, Operation>) => [...rows.keys()].sort().map(id => rows.get(id)!);
+  const dependencies = [...prerequisites].filter(key => !targets.has(key)).sort().map(key => ({
+    key, view: recordView(log, key, cut),
+  }));
+  return {
+    seed, context: structuredClone(at), cut, token: canonical({ seed, context: at }),
+    records, groups: sortedOperations(groups), sources: sortedOperations(evidence), dependencies,
+    references: [...references.keys()].sort().map(key => ({ key, parents: [...references.get(key)!].sort() })),
+  };
+}
