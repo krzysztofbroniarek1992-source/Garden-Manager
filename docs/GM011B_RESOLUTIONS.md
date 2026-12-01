@@ -210,3 +210,10 @@ wymagają onboardingu historii. Profile bankowe bez potwierdzenia tożsamości r
 i niejednoznaczne transakcje CSV pozostają blocked/conflict. Restore-review, brak
 pełnego przenośnego archiwum audytu i limit historii pozostają granicami GM-011B.
 Test jawnej odmowy nie jest deklaracją ukończonego onboardingu lub scalenia grup.
+
+### Atomowość mieszanych komend
+
+Dowód własnego zamknięcia wymaga dokładnie jednej zmiany visits i rzeczywistego
+przejścia własnego Timer. STOP połączony z utworzeniem innego rekordu nie może
+obejść konfliktu przez wydzielenie fragmentu komendy. Pełny rollback zachowuje
+Timer, Data, journal i receiver; samodzielny ponowiony STOP jest oddzielną komendą.

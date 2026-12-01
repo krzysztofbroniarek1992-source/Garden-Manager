@@ -185,5 +185,33 @@ Szczegóły i dokładna granica: [GM011B_RESOLUTIONS.md](GM011B_RESOLUTIONS.md).
 w tej samej operacji co wynik. Odbiorca rekonstruuje wynik z ograniczonej intencji,
 weryfikuje źródła, rodziców i domenę; Data + audit + receipt są atomowe. Generic
 financial resolution pozostaje zablokowane. Nie ma nowego API natywnego LAN.
-Wykryta granica lokalnego aktywnego pomiaru przy known konflikcie pozostaje
-fail-closed i wymaga następnego checkpointu. Pełne 5c2c nie jest ukończone.
+Historyczna blokada lokalnego STOP przy known konflikcie została zastąpiona
+kontrolowaną gałęzią opisaną poniżej. Pełne 5c2c nie jest ukończone.
+
+## 5c2c — własne zamknięcia pomiaru i równoległe decyzje
+
+localTimeBranches/<UUID rzeczywistego zdarzenia> jest dowodem poza Data v12,
+w istniejącym magazynie sync i tej samej transakcji co current. Pochodzi wyłącznie
+z rzeczywistej lokalnej komendy PAUSE/RESUME/STOP po auditTimeChanges. Zachowuje
+pełny wektor otrzymanych operacji i wskazuje własnego materializowanego rodzica.
+Nie zmienia UUID, obcej historii ani statusu konfliktu. Mieszana komenda z inną
+zmianą biznesową nie może zostać podzielona; w razie konfliktu wycofuje się w całości.
+
+recordView oddziela znajomość operacji od poprzednika zapisu konkretnego rekordu.
+Gałąź zamknięcia rozwija tylko wskazanego własnego rodzica, nawet gdy w jej
+wektorze jest znany obcy wariant. recordBase/coherentRecordBase ustalają wspólną
+bazę z udowodnionych przodków rekordu. Nie zmniejszamy wektorów i nie stosujemy LWW.
+Zwykłe operacje zachowują dotychczasowe przyczynowe znaczenie pełnego kontekstu.
+
+Odbiorca waliduje źródło, automat czasu, kwoty i tożsamości raportów; nigdy nie
+kopiuje timerBefore/timerAfter do lokalnego Timer. Obcy otwarty pomiar wstrzymuje
+decyzję do nadejścia jego rzeczywistego zamknięcia. Dopiero osobna świadoma decyzja
+uzgadnia dwie zamknięte historie. Data, journal, receiver, dowód decyzji i wymagane
+checkpointy zatwierdzają się razem; quota/abort nie potwierdza STOP ani applied.
+
+Dwie równoległe świadome decyzje pozostają alternatywami. Trzecia decyzja wymaga
+odtworzenia obu wcześniejszych dowodów i starszej spójnej wspólnej bazy.
+Rekonstrukcja ma limit głębokości 64 i bezpieczną odmowę, bez kasowania audytów.
+Starsze niepodzielne grupy z innymi rekordami, niezależne korzenie oraz
+nieuzgodnione konta CSV nadal wymagają onboardingu. Zwykły ZIP v12 nie zawiera
+tego pełnego audytu. Granice i testy: GM011B_RESOLUTIONS.md i GM011B_PROGRESS.md.

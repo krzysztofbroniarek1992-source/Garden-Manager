@@ -108,3 +108,24 @@ Obowiązuje [GM011B_VISITS.md](GM011B_VISITS.md). Pełna jednostka visits zachow
 ## Uzupełnienie 5c2a — kolizje dokumentów
 
 Receiver zachowuje osobne reportConflicts i identityAlerts. Dowody wynikają z niezmiennych operacji, nie z równości numeru lub pola applied otrzymanego z sieci. Konflikt przestrzeni, numeru/wersji lub report.id wstrzymuje właściwe operacje przed materializacją; niezależne dane nadal mogą przechodzić. Przestrzeń wymaga pierwotnej deklaracji i źródłowej operacji wystawienia. Odtworzenie biznesowego ZIP nie nadaje praw właściciela. To jeszcze nie adapter pełnych reports i nie API decyzji finansowych — szczegóły oraz granice 5c2b/c w [GM011B_REPORTS.md](GM011B_REPORTS.md).
+
+## Uzupełnienie 5c2b/c — dokumenty, własne gałęzie i decyzje
+
+Aktualne adaptery raportów oraz source-only availability opisuje GM011B_REPORTS.md;
+wcześniejsze sekcje 4/5a są historią checkpointów, nie aktualną listą obsługi.
+resolveSyncConflict nadal nie daje ogólnego prawa zastępowania finansów.
+resolveFinancialSyncConflict odtwarza ściśle ograniczoną świadomą intencję z pełnych
+źródeł i audytów w tej samej transakcji co Data. Szczegóły: GM011B_RESOLUTIONS.md.
+
+localTimeBranches to oryginalne techniczne operacje z efektywnym zapisem visits.
+Receiver sprawdza UUID rzeczywistego zdarzenia, własność i łańcuch rodzica,
+automat pomiaru oraz domenę. Nie przyjmuje z sieci statusu applied.
+Sama znajomość obcej alternatywy nie uniemożliwia lokalnego STOP własnej gałęzi.
+Dowód zamknięcia nadal nie stanowi decyzji rozstrzygnięcia i nie zmienia lokalnego
+Timer na innym urządzeniu. Konflikt i receipt.appliedRevision pozostają odrębne.
+
+Starsza decyzja oczekująca na nowszą jawną decyzję nie jest przejściowo stosowana.
+Nigdy niezastosowane alternatywy mogą uzyskać resolved z resolvedBy, nie applied.
+Dwie równoległe decyzje pozostają konfliktem do świadomego uzgodnienia z dowodem
+starszej spójnej bazy. Nieaktualne tokeny, brak rodzica, otwarty lokalny pomiar,
+nierozdzielna grupa i nieuzgodniony rachunek nadal bezpiecznie wstrzymują zapis.

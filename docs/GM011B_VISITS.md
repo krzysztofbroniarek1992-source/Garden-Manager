@@ -3,7 +3,7 @@
 PR #29 pozostaje Draft. To wewnętrzny odbiorca z jawnym planem i zatwierdzeniem,
 bez natywnej wymiany biznesowej i bez pełnego GUI. Testy wykorzystują tylko syntetyczne dane.
 
-## Podział 5c
+## Historyczny podział 5c (stan 5c1)
 
 5c1 obejmuje przyczynowe przejścia pełnej jednostki visits (job + payments +
 reportIdentities), z zachowaniem lokalnych raportów. 5c2 pozostaje oddzielnym
@@ -76,7 +76,7 @@ Ogólne resolveSyncConflict nadal odmawia finansowego wyboru wariantu. Świadoma
 decyzja zachowująca oba audyty jest wymagana w dalszym punkcie; nie zastępujemy jej
 destrukcyjnym wyborem local/remote. Na tym etapie nie deklarujemy obsługi takich decyzji.
 
-## Jawne blokady i dokumentacja
+## Historyczne blokady 5c1 (aktualizacja poniżej)
 
 - Usunięcie/przeniesienie wizyty, powiązanie z wystąpieniem harmonogramu oraz zmiana
   tożsamości raportu wymagają dalszego adaptera grup, bez rozdzielania źródłowej operacji.
@@ -88,7 +88,7 @@ destrukcyjnym wyborem local/remote. Na tym etapie nie deklarujemy obsługi takic
 - JSON/ZIP nadal eksportuje lokalny v12, bez dziennika, tożsamości i zaufania.
   Restore-review i ograniczenia retencji nie zostały usunięte.
 
-## Weryfikacja i wznowienie
+## Weryfikacja i historyczne wznowienie po 5c1
 
 visits.test.ts: trzy oddzielne fabryki i bazy IndexedDB, kodek SHA256, relay wyłącznie
 A↔B↔C, replay, restart, quota/rollback, prefix historii, alternatywne korekty/ceny/wpłaty,
@@ -113,3 +113,24 @@ ewentualną nową corrected i jawne dyspozycje wszystkich oryginalnych wpłat.
 Nie sumuje alternatywnych sekund ani nie zmienia wydanych raportów. Lokalny Timer,
 źródłowy otwarty audyt, nieuzgodnione raporty i nierozdzielne starsze grupy pozostają
 chronione. Szczegóły i stan testów: [GM011B_RESOLUTIONS.md](GM011B_RESOLUTIONS.md).
+
+## Aktualizacja 5c2c — lokalny STOP nie jest decyzją konfliktu
+
+Własny aktywny lub wstrzymany Timer może wykonać rzeczywiste PAUSE/RESUME/STOP
+mimo known obcej alternatywy. Dowód localTimeBranches zachowuje oryginalny UUID
+zdarzenia, sekundy, before/after, źródło i pełny kontekst przyczynowy. Rozwija
+wyłącznie własną materializowaną gałąź. Odbiór dowodu nie odtwarza komend stopera.
+STOP nie rozstrzyga konfliktu, nie oznacza obcego wariantu jako applied i nie sumuje
+alternatywnych sekund. Mieszane komendy biznesowe nie są rozdzielane.
+
+Quota/abort cofa Data i dowód razem, pozostawiając Timer sprzed komendy.
+Po udanym STOP ponowienie nie dopisuje zdarzeń ani sekund, a stare CAS wymaga
+odczytu zapisanego stanu. Restart zachowuje zamknięcie i obie historie.
+Osobna decyzja po zamknięciu pomiarów zachowuje źródła w financialDecisions;
+dwie równoległe decyzje wymagają kolejnej jawnej decyzji i udowodnionej wspólnej bazy.
+Nie ma automatycznego wyboru ani zmiany wydanych raportów.
+
+Numeracja offline i niezmienne raporty są ukończone w granicach 5c2a/b:
+GM011B_REPORTS.md zastępuje historyczną blokadę raportów z sekcji 5c1.
+Starsze mieszane grupy, niezależne historie i nieuzgodnione profile CSV nadal
+pozostają jawnie zablokowane. Nie deklarujemy zakończenia całego 5c2c.

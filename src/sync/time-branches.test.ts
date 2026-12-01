@@ -144,6 +144,20 @@ describe("owned local time closures in three independent persistent IndexedDB st
     }
 
   },60000);
+  it("rolls back a mixed STOP command instead of splitting it into an owned timer branch",async()=>{
+    const {a,b}=await base();await a.repo.command(s=>s.startTimer("visit"),()=>1000);
+    await b.repo.command(s=>s.correctJobTime("visit",9000,3600));await send(b,a);
+    const before=await a.repo.read(),journal=await a.repo.readSyncJournal(),receiver=await a.repo.readSyncReceiver();
+    await expect(a.repo.command(s=>{
+      s.stopTimer();s.saveClient({id:"mixed-stop-client",name:"Synthetic",phone:"",email:"",notes:""},null);
+    },()=>7000)).rejects.toThrow();
+    expect(await a.repo.read()).toEqual(before);expect(await a.repo.readSyncJournal()).toEqual(journal);
+    expect(await a.repo.readSyncReceiver()).toEqual(receiver);await restart(a);
+    expect(await a.repo.read()).toEqual(before);expect((await data(a)).clients.some(c=>c.id==="mixed-stop-client")).toBe(false);
+    await a.repo.command(s=>s.stopTimer(),()=>7000);
+    expect((await data(a)).timer).toBeNull();expect((await job(a)).seconds).toBe(3606);
+    expect((await log(a)).operations.filter(o=>timeBranch(o,same)?.action==="stop")).toHaveLength(1);
+  },30000);
   it("does not split an older multi-record timer command during decision relay",async()=>{
     const {a,b}=await base();
     await a.repo.command(s=>{s.startTimer("visit");s.saveClient({id:"atomic-owned-client",name:"Synthetic",phone:"",email:"",notes:""},null);},()=>1000);

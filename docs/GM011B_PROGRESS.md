@@ -672,3 +672,17 @@ Dodano jawne trzecie rozstrzygnięcie dwóch równoległych decyzji zatwierdzeń
 (świadoma korekta do 1100 groszy, oryginalny ID bez duplikatów).
 Sprawdzane są oba poprzednie dowody i sumy po wielu rundach A↔B↔C, bez połączenia
 A–C, bez przeliczania historycznej robocizny z nowej stawki. Wymaga końcowego CI.
+
+### Zamknięcie dokumentacji granic i atomowości
+
+Zaktualizowano ARCHITECTURE, VISITS i RECEIVER: historyczna blokada STOP nie opisuje
+już bieżącego adaptera. Dodano regresję mieszanej komendy STOP + nowy klient:
+znany konflikt wycofuje całą komendę, zachowuje Timer i inbox, nie wydziela STOP
+z niepodzielnej zmiany. Samodzielny STOP po odczycie stanu zapisuje jedną gałąź.
+
+Na checkpoint cfa2ce83 testy jednostkowe 906/906, sync 223/223, trwałe Chromium
+52/52 + migracja 1/1 były zielone; Windows i Android również zakończyły się sukcesem.
+To nie zastępuje pełnej regresji nowego końcowego commitu z dodatkowym testem.
+Końcowe wyniki i linki workflow są zapisywane w opisie PR #29, nadal Draft.
+Nie ukończono onboardingu grup/korzeni/CSV ani przenośnego archiwum audytu;
+blokada tych przypadków jest jawna, ale nie jest zaliczonym wdrożeniem onboardingu.
