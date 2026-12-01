@@ -133,6 +133,16 @@ describe("owned local time closures in three independent persistent IndexedDB st
     }
     const receipts=(await c.repo.readSyncReceiver())!.receipts.filter(r=>[da.id,db.id].includes(r.operation.id));
     expect(receipts).toHaveLength(2);expect(receipts.every(r=>r.stage==="resolved"&&r.appliedRevision===null&&r.resolvedBy===final.id)).toBe(true);
+    await a.repo.command(s=>s.correctJobTime("visit",6600,6500),()=>10000);
+    await c.repo.command(s=>s.correctJobTime("visit",6700,6500),()=>1);
+    await send(a,b,false);await send(c,b);await decision(b,6650);await send(b,a);await send(b,c);
+    for(const r of [a,b,c]) {
+      expect((await job(r)).seconds).toBe(6650);
+      expect((await job(r)).timeHistory!.at(-1)!.kind).toBe("corrected");
+      expect((await log(r)).operations.find(o=>o.id===da.id)).toEqual(originalA);
+      expect((await log(r)).operations.find(o=>o.id===db.id)).toEqual(originalB);
+    }
+
   },60000);
   it("does not split an older multi-record timer command during decision relay",async()=>{
     const {a,b}=await base();

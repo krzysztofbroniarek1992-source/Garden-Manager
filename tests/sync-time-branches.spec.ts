@@ -94,7 +94,7 @@ async function boot(page:Page) {
       },
       async close(){for(const r of Object.values(rigs) as any[]){await r.repo.close();}},
     };
-    
+
     api.timeBase=async(protectedDocs=true)=>{
       let issued=null;
       if(protectedDocs) {
@@ -230,4 +230,40 @@ test.describe("owned time branches in real Chromium IndexedDB, not native busine
     expect(result.state.state.data.jobs[0].seconds).toBe(6000);expect(result.state.state.data.timer).toBeNull();
     expect(result.state.journal.log.operations.find((o:any)=>o.id===result.foreign.id)).toEqual(result.foreign);
   });
+  test("parallel decisions and later manual corrections retain all audits and converge through B",async({page})=>{
+    await boot(page);
+    const result=await page.evaluate(async()=>{
+      const x=(window as any).__timeClosureRig;await x.timeBase(false);await x.control("A","start",1000);
+      await x.rigs.B.repo.command((s:any)=>s.correctJobTime("timer-visit",9000,3600));await x.send("B","A");
+      await x.control("A","stop",7000);await x.send("A","B");
+      const a=await x.request("A",{time:{kind:"seconds",seconds:6000}},"visits/timer-visit"),
+        b=await x.request("B",{time:{kind:"seconds",seconds:7000}},"visits/timer-visit");
+      await x.rigs.A.repo.resolveFinancialSyncConflict(a);await x.rigs.B.repo.resolveFinancialSyncConflict(b);
+      await x.send("A","B");await x.send("B","C");
+      const parallel=await x.conflict("C","visits/timer-visit"),last=await x.request("C",
+        {time:{kind:"seconds",seconds:6500}},"visits/timer-visit");
+      await x.rigs.C.repo.resolveFinancialSyncConflict(last);await x.send("C","B");await x.send("B","A");
+      const audit=await x.audit("C",last.id),resolved=await x.state("C");
+      await x.rigs.A.repo.command((s:any)=>s.correctJobTime("timer-visit",6600,6500),()=>10000);
+      await x.rigs.C.repo.command((s:any)=>s.correctJobTime("timer-visit",6700,6500),()=>1);
+      await x.send("A","B",false);await x.send("C","B");
+      const next=await x.request("B",{time:{kind:"seconds",seconds:6650}},"visits/timer-visit");
+      await x.rigs.B.repo.resolveFinancialSyncConflict(next);
+      for(let i=0;i<2;i++){await x.send("B","A");await x.send("B","C");await x.send("A","B");await x.send("C","B");}
+      const states=await Promise.all(["A","B","C"].map((l:string)=>x.state(l)));
+      await x.close();return{parallel,a,b,last,audit,resolved,states,next};
+    });
+    expect(result.parallel.operations.sort()).toEqual([result.a.id,result.b.id].sort());
+    expect(result.parallel.baseAvailable).toBe(true);expect(result.audit.sources.map((s:any)=>s.after.job.seconds).sort()).toEqual([6000,7000]);
+    const old=result.resolved.receiver.receipts.filter((r:any)=>[result.a.id,result.b.id].includes(r.operation.id));
+    expect(old).toHaveLength(2);expect(old.every((r:any)=>r.stage==="resolved"&&r.appliedRevision===null&&r.resolvedBy===result.last.id)).toBe(true);
+    for(const state of result.states) {
+      expect(state.state.data.jobs[0].seconds).toBe(6650);expect(state.state.data.payments).toHaveLength(1);
+      expect(state.state.data.payments[0].amountCents).toBe(1000);
+      expect(state.journal.log.operations.some((o:any)=>o.id===result.a.id)).toBe(true);
+      expect(state.journal.log.operations.some((o:any)=>o.id===result.b.id)).toBe(true);
+      expect(state.journal.log.operations.some((o:any)=>o.id===result.last.id)).toBe(true);
+    }
+  });
+
 });

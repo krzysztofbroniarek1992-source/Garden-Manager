@@ -645,3 +645,21 @@ Testy A/B/C obejmują dwie równoległe decyzje i kolejną świadomą decyzję,
 nierozdzielną dawną grupę (blocked, zero częściowego klienta) oraz niezależne
 same-ID wizyty (STOP trwały, rozstrzygnięcie ANCESTRY odmówione).
 Nie ukończono onboardingu grup i nieuzgodnionych profili CSV; blokady są jawne.
+
+
+### Wynik checkpointu STOP i dalsza regresja
+
+4392ddce: 901/901 jednostkowych (218/218 sync), 51/51 trwałych Chromium + 1 migracja.
+git diff --check wykrył wyłącznie trailing whitespace w nowym fixture, linia 97.
+Usunięto białe znaki; nie osłabiono żadnej asercji. Dodano rzeczywisty Chromium
+dla dwóch równoległych decyzji, kolejnego jawnego uzgodnienia i dwóch późniejszych
+sprzecznych korekt z rozjechanymi zegarami, zachowując wszystkie poprzednie audyty.
+Wyniki końcowego HEAD muszą przejść ponownie wszystkie workflow.
+
+Granica STOP z c029b6b4 jest historyczna: captureJournal ma teraz własną trwałą
+gałąź. Na quota/abort nie potwierdza STOP, zachowuje Timer i stan sprzed komendy.
+Ponowienie po zwolnieniu miejsca korzysta z istniejącego silnika i bieżącej chwili;
+nie udajemy, że odrzucony STOP został zapisany. Jeśli rzeczywista praca skończyła się
+wcześniej, po bezpiecznym zapisie potrzebna jawna korekta z zachowaniem audytu.
+Ponowne STOP po udanym zapisie nie dopisuje zdarzenia ani sekund; stare CAS zwraca
+konflikt i wymaga odczytu aktualnej, trwale zapisanej gałęzi.

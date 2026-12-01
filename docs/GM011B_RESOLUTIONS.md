@@ -1,5 +1,13 @@
 # GM-011B — świadome decyzje finansowe i czasowe (5c2c)
 
+Bieżący kod obejmuje własne PAUSE/RESUME/STOP przy znanej obcej alternatywie,
+osobną decyzję po zamknięciu pomiarów oraz kolejne świadome uzgodnienie równoległych
+decyzji z udowodnionym starszym przodkiem. Obie historie i UUID pozostają w audycie.
+Onboarding niezależnych korzeni, całych starych grup i tożsamości rachunków nadal
+jest poza zakresem gotowego adaptera. Pełne 5c2c pozostaje do niezależnej akceptacji;
+wyniki końcowego HEAD są w checks i opisie PR #29. Poniżej zachowano historię
+checkpointów oraz aktualne reguły i blokady.
+
 ## Granica bezpieczeństwa
 
 To dokumentacja mechanizmu technicznego, nie instrukcja fizycznej synchronizacji.
@@ -25,7 +33,7 @@ Nie ma retencji usuwającej oryginały; po osiągnięciu dotychczasowych limitó
 zatrzymuje się bez utraty historii. Zwykły JSON/ZIP v12 nie jest pełną kopią tego
 audytu. Restore-review nadal wymaga późniejszego uzgodnienia historii.
 
-## Stan implementacji
+## Historyczny checkpoint A (przed integracją API)
 
 Checkpoint A dodaje wyłącznie ścisły model i testy dowodów. Nie odblokowuje jeszcze
 stosowania finansowych decyzji, nie dodaje ich do białej listy sieciowej i nie
@@ -37,7 +45,7 @@ atomowy zapis Data + journal + receiver i status resolved dla niezastosowanych
 alternatyw. Dopiero po tym można uznać decyzje za stosowalne.
 
 
-## 5c2c-B/C — kontrolowany adapter (weryfikacja w toku)
+## 5c2c-B/C — bazowy kontrolowany adapter
 
 Dodano resolveFinancialSyncConflict jako lokalne API AtomicRepository. Decyzja
 musi zawierać aktualne conflictId/token, UUID, uzasadnienie i ograniczoną intencję.
@@ -65,7 +73,7 @@ tożsamości przechodzi istniejącą walidację profilu/importu/wiersza; niezale
 profili i niejednoznacznych transakcji nie można połączyć tym API. Nie zmieniono
 transactionId, statementKey, identity, match, importId, line ani occurrence.
 
-### Blokady
+### Historyczne blokady bazowego checkpointu
 
 Nie rozstrzyga się usunięć, niezależnych korzeni, różnych danych niefinansowych,
 różnych tożsamości raportów, wizyt powiązanych z harmonogramem ani starszych
@@ -84,13 +92,15 @@ wynik bez nowej operacji. Ta sama tożsamość z inną treścią jest odrzucana.
 Nowy odbiorca ponownie odtwarza wynik z intencji i źródeł, weryfikuje pełny kontekst
 przyczynowy i waliduje domenę. Sam odbiór nadal nie oznacza zastosowania.
 
-Implementacja wymaga testów CI tego commitu i dalszych testów Chromium. Nie jest
-jeszcze zakończeniem 5c2c ani gotową synchronizacją natywną.
+Pierwsza wersja wymagała dalszych testów Chromium. Aktualna implementacja i jej
+granice są opisane poniżej. Nie jest to gotowa synchronizacja natywna.
 
 
-## Wykryta otwarta granica — aktywny pomiar i przyczynowość komend
+## Historyczna granica c029b6b4 — aktywny pomiar (usunięta nową gałęzią)
 
-Test nowego API wykazał istotny nierozwiązany przypadek: jeżeli alternatywa wizyty
+Poniższy opis dotyczy historycznego checkpointu c029b6b4, przed localTimeBranches.
+Aktualną semantykę i wyniki opisują końcowe sekcje tego dokumentu.
+Test nowego API wykazał wówczas przypadek: jeżeli alternatywa wizyty
 jest już known podczas lokalnego aktywnego Timer, zwykłe captureJournal nie może
 dopisać STOP do sprzecznego visits. Nie wolno udawać, że sam STOP rozstrzyga obcą
 historię. Obecny kod odmawia obu niebezpiecznych zapisów (decyzji i STOP), zachowując
@@ -180,3 +190,23 @@ Starsza wielorekordowa operacja obejmująca dodatkowy rekord pozostaje
 nierozdzielna. STOP własnej gałęzi można zapisać lokalnie, ale decyzja na odbiorcy
 nie zastosuje fragmentu grupy bez dodatkowego uzgodnienia wszystkich rekordów.
 Profile/rachunki CSV bez potwierdzonej tożsamości również nadal wymagają onboardingu.
+
+
+### Odmowa zapisu i ponowienie
+
+Quota/abort wycofuje Data i dowód gałęzi razem; UI nie otrzymuje sukcesu.
+Timer zachowuje stan sprzed komendy. Po zapewnieniu miejsca należy odczytać stan
+i ponowić STOP; istniejący silnik liczy do chwili skutecznego ponowienia.
+Jeżeli fizyczne zakończenie pracy było wcześniejsze, jawna korekta zachowuje
+oryginały i uzasadnienie. Nie twierdzimy, że odrzucony STOP istnieje w pamięci trwałej.
+Po utracie odpowiedzi udany STOP rozpoznaje się po zapisanym zdarzeniu/gałęzi;
+powtórzenie nie dodaje sekund ani zdarzeń, a stary CAS odmawia nadpisania.
+
+### Nadal jawnie zablokowane
+
+Niepodzielne stare grupy z innymi rekordami wymagają dodatkowego planu i świadomej
+decyzji dla całej grupy; nie stosujemy ich części. Niezależne korzenie same-ID
+wymagają onboardingu historii. Profile bankowe bez potwierdzenia tożsamości rachunku
+i niejednoznaczne transakcje CSV pozostają blocked/conflict. Restore-review, brak
+pełnego przenośnego archiwum audytu i limit historii pozostają granicami GM-011B.
+Test jawnej odmowy nie jest deklaracją ukończonego onboardingu lub scalenia grup.
