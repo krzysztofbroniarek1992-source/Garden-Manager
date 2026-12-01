@@ -623,3 +623,13 @@ osobnej decyzji. Wspólna baza jest wyznaczana po przodkach wersji rekordu, nie 
 samą część wspólną wektorów odebranych wiadomości. Dodano testy trzech osobnych
 trwałych IDB (bieg, pauza, wznowienie, restart, opóźniony obcy STOP, quota/abort,
 podwójny STOP i osobna decyzja A→B→C). Ten checkpoint wymaga CI; Chromium następne.
+
+
+### Chromium — kontrola własnej gałęzi czasu
+
+Dodano osobne testy realnego Chromium i odrębnych DB A/B/C: PAUSE/RESUME/STOP,
+oryginalny relay decyzji A→B→C, pełne restarty procesu przed i po STOP, quota/abort,
+utracona odpowiedź i podwójny STOP, obcy otwarty pomiar i opóźniony źródłowy STOP.
+Test porównuje istniejące zatwierdzenie, płatności, wydany PDF/snapshot i SHA JPEG
+oraz odczyt pełnego ZIP v12. Brak biznesowego natywnego LAN lub GUI.
+Wyniki wymagają CI końcowego commitu; stare zielone kontrole nie są jego dowodem.

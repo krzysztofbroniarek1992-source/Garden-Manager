@@ -1,0 +1,233 @@
+import { test, expect, chromium, type Page } from "@playwright/test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
+/** Test-only harness: three separate durable business DBs and photo DBs.
+ * It does not expose an application API or exercise native LAN. */
+async function boot(page:Page) {
+  await page.goto("/");await page.locator(".app-shell").waitFor();
+  await page.evaluate(async()=>{
+    const ap="/src/data/atomic.ts",dp="/src/data/demo.ts",cp="/src/sync/packets.ts",
+      pp="/src/photos/assets.ts",sp="/src/reports/service.ts",mp="/src/reports/model.ts";
+    const {AtomicRepository}=await import(ap),{createDemoData}=await import(dp),codec=await import(cp),
+      {IndexedDbPhotoRepository}=await import(pp),{ReportService}=await import(sp),{defaultReportOptions}=await import(mp);
+    const labels=["A","B","C"],origins=["11111111-1111-4111-8111-111111111111",
+      "22222222-2222-4222-8222-222222222222","33333333-3333-4333-8333-333333333333"],rigs:any={};
+    const at=Date.parse("2026-11-23T12:00:00Z");
+    for(let i=0;i<3;i++) {
+      const label=labels[i],prefix="time-closure-fixture-"+label+":";
+      const storage={getItem:(k:string)=>localStorage.getItem(prefix+k),setItem:(k:string,v:string)=>localStorage.setItem(prefix+k,v)};
+      if(storage.getItem("garden-manager:v1")===null) {
+        const data=createDemoData(new Date(at));data.jobs=[];data.payments=[];
+        storage.setItem("garden-manager:v1",JSON.stringify({version:12,data}));
+      }
+      const repo=new AtomicRepository(storage,indexedDB,"gm011b-time-closures-"+label);
+      await repo.initialize();if(!await repo.readSyncJournal())await repo.enableSyncJournal(origins[i]);
+      rigs[label]={repo,assets:new IndexedDbPhotoRepository(undefined,"gm011b-time-closures-photos-"+label)};
+    }
+    const api:any={
+      rigs,at,
+      async data(label:string){return(await rigs[label].repo.read()).data;},
+      async state(label:string){const r=rigs[label].repo;return{state:await r.read(),journal:await r.readSyncJournal(),receiver:await r.readSyncReceiver()};},
+      async send(from:string,to:string,apply=true) {
+        if([from,to].sort().join("")==="AC")throw Error("No A-C link");
+        const a=rigs[from].repo,b=rigs[to].repo;
+        await a.prepareSyncReports();
+        const packet=await codec.prepareTransfer(await a.readSyncJournal(),(await b.readSyncJournal()).log.known),
+          reader=new codec.TransferAssembler(packet.offer);
+        for(const c of [...packet.chunks].reverse())reader.accept(c);
+        await b.receiveSyncOperations((await reader.finish()).operations);
+        const plan=await b.planSyncOperations();
+        if(apply&&plan.plan)await b.applySyncPlan(plan.plan.id);return plan;
+      },
+      async base(approval:number|null=null,report=false) {
+        await rigs.A.repo.command((s:any)=>s.saveJob({id:"visit",gardenId:"garden-1",title:"Synthetic",date:"2026-11-23",
+          time:"09:00",status:"planned",billing:"hourly",rate:100,fixedPrice:0,seconds:3600,materials:[],
+          notes:"",activities:["Synthetic"],settlement:null}),()=>at);
+        await rigs.A.repo.command((s:any)=>s.completeJob("visit"),()=>at+1);
+        if(approval!==null)await rigs.A.repo.command((s:any)=>s.approveSettlement("visit",approval,"manual"),()=>at+2);
+        let issued=null;
+        if(report) {
+          const service=new ReportService({snapshot:()=>api.data("A"),
+            reserveReportIdentity:(...a:any[])=>rigs.A.repo.reserveReportIdentity(...a),
+            saveVisitReport:async(...a:any[])=>{await rigs.A.repo.command((s:any)=>s.saveVisitReport(...a));}},
+            rigs.A.assets,undefined,()=>at+3);
+          const p=await service.prepare("visit",{...defaultReportOptions(),showFinance:true});await service.save("visit",p);
+          issued={record:p.record,header:new TextDecoder().decode(p.bytes.slice(0,5))};
+        }
+        await api.send("A","B");await api.send("B","C");return issued;
+      },
+      async approvals(left=25000,right=30000) {
+        await rigs.A.repo.command((s:any)=>s.approveSettlement("visit",left,"manual"),()=>at+10);
+        await rigs.C.repo.command((s:any)=>s.approveSettlement("visit",right,"manual"),()=>at+10);
+        await api.send("A","B",false);await api.send("C","B");
+      },
+      async conflict(label:string,key="visits/visit"){
+        await rigs[label].repo.planSyncOperations();
+        return(await rigs[label].repo.readSyncReceiver()).conflicts.find((c:any)=>c.key===key&&c.status==="open");
+      },
+      async request(label:string,patch:any={},key="visits/visit") {
+        const c=await api.conflict(label,key),payments=new Map<string,string>();
+        for(const v of c.remote)for(const p of v.value.payments??[])if(!payments.has(p.id))payments.set(p.id,v.operationId);
+        return{id:crypto.randomUUID(),conflictId:c.id,token:c.token,rationale:"Synthetic explicit reviewed result",
+          intent:{kind:"visit",basisOperationId:c.remote[0].operationId,labor:{kind:"source"},time:{kind:"source"},
+            payments:[...payments].map(([id,sourceOperationId])=>({id,action:"keep",sourceOperationId})),...patch}};
+      },
+      async audit(label:string,id:string) {
+        const j=await rigs[label].repo.readSyncJournal();
+        return j.log.operations.find((o:any)=>o.id===id).changes.find((c:any)=>c.key.startsWith("financialDecisions/")).after;
+      },
+      async hash(value:any) {
+        const bytes=value instanceof Blob?await value.arrayBuffer():new TextEncoder().encode(JSON.stringify(value));
+        return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes))).map(n=>n.toString(16).padStart(2,"0")).join("");
+      },
+      async pixel(label:string) {
+        const p="/src/photos/service.ts",i="/src/photos/images.ts",
+          {PhotoService}=await import(p),{BrowserPhotoProcessor}=await import(i),r=rigs[label];
+        const canvas=document.createElement("canvas");canvas.width=2;canvas.height=2;canvas.getContext("2d")!.fillRect(0,0,2,2);
+        const blob=await new Promise<Blob>(ok=>canvas.toBlob(b=>ok(b!),"image/jpeg"));
+        const service=new PhotoService({snapshot:()=>api.data(label),appendPhotos:async(p:any[])=>{await r.repo.command((s:any)=>s.appendPhotos(p));}},
+          r.assets,new BrowserPhotoProcessor());
+        return(await service.add([{id:"synthetic-resolution-jpeg",blob,name:"synthetic.jpg"}],
+          {clientId:"client-1",gardenId:"garden-1",zoneId:null,jobId:"visit",category:"before",description:"Synthetic",capturedDate:null}))[0];
+      },
+      async close(){for(const r of Object.values(rigs) as any[]){await r.repo.close();}},
+    };
+    
+    api.timeBase=async(protectedDocs=true)=>{
+      let issued=null;
+      if(protectedDocs) {
+        issued=await api.base(25000,true);
+        await rigs.A.repo.command((s:any)=>s.savePayment({id:"protected-payment",jobId:"visit",amountCents:1000,
+          receivedDate:"2026-11-23",method:"cash",note:"Synthetic original"},null));
+      }
+      await rigs.A.repo.command((s:any)=>s.saveJob({id:"timer-visit",gardenId:"garden-1",title:"Synthetic active visit",date:"2026-11-23",
+        time:"10:00",status:"planned",billing:"hourly",rate:100,fixedPrice:0,seconds:3600,materials:[],
+        notes:"",activities:["Synthetic"],settlement:null}),()=>1000);
+      await rigs.A.repo.command((s:any)=>s.savePayment({id:"active-payment",jobId:"timer-visit",amountCents:1000,
+        receivedDate:"2026-11-23",method:"transfer",note:"Synthetic stable identity"},null));
+      await api.send("A","B");await api.send("B","C");return issued;
+    };
+    api.control=async(label:string,action:string,at:number)=>{
+      const r=rigs[label].repo,d=await api.data(label),event=d.timer?
+        d.jobs.find((j:any)=>j.id===d.timer.jobId).timeHistory?.at(-1)?.id??null:null;
+      await r.command((s:any)=>s.controlVisitTimer("timer-visit",action,d.timer,event),()=>at);
+    };
+    (window as any).__timeClosureRig=api;
+  });
+}
+
+test.describe("owned time branches in real Chromium IndexedDB, not native business LAN",()=>{
+  test.setTimeout(180000);
+  test("PAUSE/RESUME/STOP and explicit A-B-C decision preserve finances, issued PDF, SHA and local JPEG",async({page})=>{
+    await boot(page);
+    const result=await page.evaluate(async()=>{
+      const x=(window as any).__timeClosureRig,issued=await x.timeBase(),photo=await x.pixel("A"),
+        baseline=await x.data("A"),asset=await x.rigs.A.assets.get(photo.assetId),sha=await x.hash(asset.image);
+      await x.control("A","start",1000);
+      await x.rigs.B.repo.command((s:any)=>s.correctJobTime("timer-visit",9000,3600),()=>2000);
+      const foreign=(await x.rigs.B.repo.readSyncJournal()).log.operations.at(-1);
+      await x.send("B","A");await x.control("A","pause",4100);await x.control("A","resume",5100);
+      const expected=(await x.data("A")).timer,expectedEvent=(await x.data("A")).jobs.find((j:any)=>j.id==="timer-visit").timeHistory.at(-1).id;
+      await x.control("A","stop",7200);
+      const closed=await x.state("A"),req=await x.request("A",{time:{kind:"seconds",seconds:8000}},"visits/timer-visit");
+      await x.rigs.A.repo.resolveFinancialSyncConflict(req);
+      const original=(await x.rigs.A.repo.readSyncJournal()).log.operations.find((o:any)=>o.id===req.id);
+      for(let i=0;i<2;i++){await x.send("A","B");await x.send("B","C");}
+      const states=await Promise.all(["A","B","C"].map((l:string)=>x.state(l))),audit=await x.audit("C",req.id),
+        afterAsset=await x.rigs.A.assets.get(photo.assetId);
+      let stale="";try{await x.rigs.A.repo.command((s:any)=>s.controlVisitTimer("timer-visit","stop",expected,expectedEvent),()=>9000);}
+      catch(e){stale=(e as Error).message;}
+      const bp="/src/photos/backup.ts",{makeFullBackup,readFullBackup}=await import(bp),
+        parsed=await readFullBackup(await makeFullBackup(states[0].state.data,x.rigs.A.assets));
+      await x.close();return{issued,photo,baseline,sha,afterSHA:await x.hash(afterAsset.image),closed,foreign,states,audit,original,req,stale,zip:parsed.data,zipAssets:parsed.assets.length};
+    });
+    const target=(d:any)=>d.jobs.find((j:any)=>j.id==="timer-visit");
+    expect(target(result.closed.state.data).seconds).toBe(3605);
+    expect(target(result.closed.state.data).timeHistory.map((e:any)=>e.kind)).toEqual(["started","paused","resumed","stopped"]);
+    expect(result.closed.state.data.timer).toBeNull();
+    const branches=result.closed.journal.log.operations.filter((o:any)=>o.changes[0].key.startsWith("localTimeBranches/"));
+    expect(branches.map((o:any)=>o.changes[0].after.action)).toEqual(["pause","resume","stop"]);
+    expect(branches.every((o:any)=>!o.resolution&&o.context[result.foreign.origin]>=result.foreign.sequence)).toBe(true);
+    expect(result.closed.receiver.receipts.find((r:any)=>r.operation.id===result.foreign.id).appliedRevision).toBeNull();
+    expect(result.closed.journal.log.operations.find((o:any)=>o.id===result.foreign.id)).toEqual(result.foreign);
+    for(const state of result.states) {
+      expect(target(state.state.data).seconds).toBe(8000);expect(state.state.data.timer).toBeNull();
+      expect(state.state.data.payments).toEqual(result.baseline.payments);
+      expect(state.state.data.jobs.find((j:any)=>j.id==="visit")).toEqual(result.baseline.jobs.find((j:any)=>j.id==="visit"));
+      expect(state.journal.log.operations.find((o:any)=>o.id===result.req.id)).toEqual(result.original);
+      expect(state.state.data.reportSequence).toBe(result.baseline.reportSequence);
+    }
+    expect(result.audit.sources.map((s:any)=>s.after.job.seconds).sort()).toEqual([3605,9000]);
+    expect(result.issued.header).toBe("%PDF-");expect(result.states[0].state.data.jobs.find((j:any)=>j.id==="visit").reports).toEqual([result.issued.record]);
+    expect(result.afterSHA).toBe(result.sha);expect(result.sha).toBe(result.photo.sha256);
+    expect(result.states[0].state.data.photos).toEqual(result.baseline.photos);
+    expect(result.states[1].state.data.photos).toEqual([]);expect(result.states[2].state.data.photos).toEqual([]);
+    expect(result.stale).toContain("Stan stopera");expect(result.zip).toEqual(result.states[0].state.data);expect(result.zipAssets).toBe(1);
+  });
+  test("actual Chromium process restarts before/after STOP preserve a paused timer and idempotent retry",async({baseURL})=>{
+    const dir=await mkdtemp(path.join(tmpdir(),"gm-own-stop-"));let context=await chromium.launchPersistentContext(dir,{baseURL});
+    try {
+      let page=await context.newPage();await boot(page);
+      const saved=await page.evaluate(async()=>{
+        const x=(window as any).__timeClosureRig;await x.timeBase(false);await x.control("A","start",1000);
+        await x.control("A","pause",4100);await x.rigs.B.repo.command((s:any)=>s.correctJobTime("timer-visit",9000,3600));
+        await x.send("B","A");const state=await x.state("A");await x.close();return state;
+      });
+      await context.close();context=await chromium.launchPersistentContext(dir,{baseURL});page=await context.newPage();await boot(page);
+      const closed=await page.evaluate(async()=>{
+        const x=(window as any).__timeClosureRig,before=await x.state("A");await x.control("A","stop",7200);
+        const state=await x.state("A");await x.close();return{before,state};
+      });
+      expect(closed.before).toEqual(saved);expect(closed.state.state.data.timer).toBeNull();
+      expect(closed.state.state.data.jobs[0].seconds).toBe(3603);
+      await context.close();context=await chromium.launchPersistentContext(dir,{baseURL});page=await context.newPage();await boot(page);
+      const retry=await page.evaluate(async()=>{
+        const x=(window as any).__timeClosureRig,before=await x.state("A");
+        await x.rigs.A.repo.command((s:any)=>s.stopTimer(),()=>9000);
+        const state=await x.state("A");await x.close();return{before,state};
+      });
+      expect(retry.before).toEqual(closed.state);
+      expect(retry.state.state.data).toEqual(closed.state.state.data);
+      expect(retry.state.journal.log.operations).toEqual(closed.state.journal.log.operations);
+      expect(retry.state.journal.log.operations.filter((o:any)=>o.changes[0].key.startsWith("localTimeBranches/"))).toHaveLength(1);
+    } finally {await context.close();await rm(dir,{recursive:true,force:true});}
+  });
+  for(const kind of ["quota","abort"])test(kind+" rolls back both stopped Data and branch journal proof",async({page})=>{
+    await boot(page);
+    const result=await page.evaluate(async kind=>{
+      const x=(window as any).__timeClosureRig;await x.timeBase(false);await x.control("A","start",1000);
+      await x.rigs.B.repo.command((s:any)=>s.correctJobTime("timer-visit",9000,3600));await x.send("B","A");
+      const before=await x.state("A"),put=IDBObjectStore.prototype.put;let error="";
+      IDBObjectStore.prototype.put=function(...args:any[]) {
+        if(this.name==="sync"&&args[1]==="journal-v1")throw new DOMException("Synthetic write failure",kind==="quota"?"QuotaExceededError":"AbortError");
+        return put.apply(this,args as any);
+      };
+      try{await x.control("A","stop",7000);}catch(e){error=(e as Error).message;}finally{IDBObjectStore.prototype.put=put;}
+      const aborted=await x.state("A");await x.control("A","stop",7000);
+      const committed=await x.state("A");await x.close();return{before,aborted,error,committed};
+    },kind);
+    expect(result.error).not.toBe("");expect(result.aborted).toEqual(result.before);
+    expect(result.committed.state.data.timer).toBeNull();expect(result.committed.state.data.jobs[0].seconds).toBe(3606);
+    expect(result.committed.journal.log.operations.filter((o:any)=>o.changes[0].key.startsWith("localTimeBranches/"))).toHaveLength(1);
+  });
+  test("a foreign open audit needs its own delayed STOP before separate reconciliation",async({page})=>{
+    await boot(page);
+    const result=await page.evaluate(async()=>{
+      const x=(window as any).__timeClosureRig;await x.timeBase(false);
+      await x.control("A","start",1000);await x.control("B","start",2000);await x.send("B","A");
+      await x.control("A","stop",7000);const closed=await x.state("A");
+      const req=await x.request("A",{time:{kind:"seconds",seconds:6000}},"visits/timer-visit");
+      let refusal="";try{await x.rigs.A.repo.resolveFinancialSyncConflict(req);}catch(e){refusal=(e as Error).message;}
+      const refused=await x.state("A");await x.control("B","stop",9000);const foreign=(await x.rigs.B.repo.readSyncJournal()).log.operations.at(-1);
+      await x.send("B","A");
+      const decision=await x.request("A",{time:{kind:"seconds",seconds:6000}},"visits/timer-visit");
+      await x.rigs.A.repo.resolveFinancialSyncConflict(decision);await x.send("A","B");await x.send("B","C");
+      const state=await x.state("C");await x.close();return{closed,refused,refusal,state,foreign};
+    });
+    expect(result.refusal).toMatch(/OPEN_TIME|SCOPE/);expect(result.refused.state).toEqual(result.closed.state);
+    expect(result.state.state.data.jobs[0].seconds).toBe(6000);expect(result.state.state.data.timer).toBeNull();
+    expect(result.state.journal.log.operations.find((o:any)=>o.id===result.foreign.id)).toEqual(result.foreign);
+  });
+});
