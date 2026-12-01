@@ -400,4 +400,51 @@ describe("5c2c controlled decisions in three separate durable IndexedDB stores",
     }
   });
 
+  it("reconciles parallel settlement decisions with both source approvals and no repricing",async()=>{
+    const {a,b,c}=await approvals();await send(b,a);await send(b,c);
+    const ca=await conflict(a),cc=await conflict(c);
+    const ra=request(ca,{},ca.remote.findIndex(v=>(v.value as any).job.settlement.finalLaborCents===25000)),
+      rc=request(cc,{},cc.remote.findIndex(v=>(v.value as any).job.settlement.finalLaborCents===30000));
+    await a.repo.resolveFinancialSyncConflict(ra);await c.repo.resolveFinancialSyncConflict(rc);
+    await send(a,b,false);await send(c,b);await restart(b);
+    const current=await conflict(b),last=request(current,{labor:{kind:"amount",cents:27500}});
+    expect(current.operations.sort()).toEqual([ra.id,rc.id].sort());expect(current.baseAvailable).toBe(true);
+    await b.repo.resolveFinancialSyncConflict(last);await send(b,a);await send(b,c);
+    for(let i=0;i<2;i++){await send(a,b);await send(c,b);await send(b,a);await send(b,c);}
+    for(const r of [a,b,c]) {
+      const j=await job(r);expect(j.settlement!.finalLaborCents).toBe(27500);
+      expect(j.settlement!.calculatedLaborCents).toBe(10000);expect(j.seconds).toBe(3600);
+      expect((await data(r)).payments).toEqual([]);
+      expect((await evidence(r,last.id)).sources.map(s=>(s.after as any).job.settlement.finalLaborCents).sort()).toEqual([25000,30000]);
+      expect((await evidence(r,ra.id)).sources).toHaveLength(2);expect((await evidence(r,rc.id)).sources).toHaveLength(2);
+    }
+  },60000);
+  it("reconciles parallel payment keep/cancel decisions with a deliberate correction of the same original ID",async()=>{
+    const {a,b,c}=await base();
+    await a.repo.command(s=>s.completeJob("visit"));await a.repo.command(s=>s.approveSettlement("visit",30000,"manual"));
+    await pay(a,"original-payment",1000);await send(a,b);await send(b,c);
+    const pa=(await data(a)).payments[0],pc=(await data(c)).payments[0];
+    await a.repo.command(s=>s.savePayment({...pa,amountCents:1200},pa));
+    await c.repo.command(s=>s.deletePayment(pc.id,pc));await send(a,b,false);await send(c,b);
+    await send(b,a);await send(b,c);
+    const ra=request(await conflict(a)),rc=request(await conflict(c));
+    (rc.intent as Extract<FinancialIntent,{kind:"visit"}>).payments=
+      (rc.intent as Extract<FinancialIntent,{kind:"visit"}>).payments.map(p=>({...p,action:"cancel"}));
+    await a.repo.resolveFinancialSyncConflict(ra);await c.repo.resolveFinancialSyncConflict(rc);
+    await send(a,b,false);await send(c,b);
+    const cf=await conflict(b),last=request(cf),intent=last.intent as Extract<FinancialIntent,{kind:"visit"}>;
+    intent.payments=intent.payments.map(p=>({...p,action:"correct",amountCents:1100,
+      receivedDate:"2026-11-23",method:"transfer",note:"Synthetic review of correction and cancellation"}));
+    await b.repo.resolveFinancialSyncConflict(last);await send(b,a);await send(b,c);
+    for(let i=0;i<2;i++){await send(a,b);await send(c,b);await send(b,a);await send(b,c);}
+    for(const r of [a,b,c]) {
+      expect((await data(r)).payments).toHaveLength(1);
+      expect((await data(r)).payments[0]).toMatchObject({id:"original-payment",amountCents:1100,jobId:"visit"});
+      expect(paidCents("visit",(await data(r)).payments)).toBe(1100);
+      expect((await evidence(r,last.id)).sources.map(s=>(s.after as any).payments.length).sort()).toEqual([0,1]);
+      expect((await evidence(r,ra.id)).sources.some(s=>(s.after as any).payments.some((p:any)=>p.id==="original-payment"&&p.amountCents===1200))).toBe(true);
+      expect((await evidence(r,rc.id)).sources).toHaveLength(2);
+    }
+  },60000);
+
 });

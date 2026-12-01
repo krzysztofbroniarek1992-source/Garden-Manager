@@ -663,3 +663,12 @@ nie udajemy, że odrzucony STOP został zapisany. Jeśli rzeczywista praca skoń
 wcześniej, po bezpiecznym zapisie potrzebna jawna korekta z zachowaniem audytu.
 Ponowne STOP po udanym zapisie nie dopisuje zdarzenia ani sekund; stare CAS zwraca
 konflikt i wymaga odczytu aktualnej, trwale zapisanej gałęzi.
+
+
+### Uzupełnienie regresji decyzji finansowych
+
+Dodano jawne trzecie rozstrzygnięcie dwóch równoległych decyzji zatwierdzeń
+(250/300 → świadome 275 zł) i dwóch decyzji keep/cancel tej samej wpłaty
+(świadoma korekta do 1100 groszy, oryginalny ID bez duplikatów).
+Sprawdzane są oba poprzednie dowody i sumy po wielu rundach A↔B↔C, bez połączenia
+A–C, bez przeliczania historycznej robocizny z nowej stawki. Wymaga końcowego CI.
