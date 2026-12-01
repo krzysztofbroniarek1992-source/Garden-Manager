@@ -783,3 +783,7 @@ pierwotny sporny front, weryfikuje zapisany wynik i domyka późniejsze źródł
 Zatwierdzenie wymaga pełnej dyspozycji i nowego UUID. Testy osobnych baz
 obejmują historyczne applied na A, blokadę na B, późniejszą korektę i relay do C
 połączony z potwierdzeniem. Weryfikacja nowego commitu w CI.
+
+Kontrola kompilacji 4b68def5 wskazała brak deklaracji opcjonalnego recovery
+w typie GroupEvidence mimo jego walidacji na granicy wejścia. Pole dopisano
+do typu. Regresja jest ponawiana na poprawionym SHA.
