@@ -796,3 +796,14 @@ klienta, źródłowej alternatywy oraz braku zależności lokalnych i przyczynow
 Potwierdzenie usunięcia zapisuje null jako skuteczną wersję, a przywrócenie
 wybiera zachowaną edycję. Pierwotne tombstones i operacje pozostają w logu.
 Grupy z zależnościami oraz inne typy usunięć pozostają zablokowane.
+
+### Wznowienie 5c2c / D — akceptacja i regresja
+
+3d08ad65 przeszedł TypeScript i sync z odrębnymi dyspozycjami klienta oraz
+odmową przy powiązanym ogrodzie. Dodano regresje częściowo nakładających się
+grup z różnymi rekordami inicjującymi, uszkodzonego wcześniejszego dowodu i
+granicy localTimeBranches. Rzeczywiste bazy Chromium przechodzą ponowne
+uruchomienie procesu przed i po kolejnej decyzji i po odzyskaniu historycznym,
+z kontrolą quota, idempotencji, oryginałów, płatności i dokumentów. Macierz
+RESOLUTIONS rozróżnia politykę odmowy od pozostających adapterów. Wyniki
+końcowego HEAD są sprawdzane w pełnej regresji GitHub Actions.

@@ -251,3 +251,17 @@ dla całej grupy importów, wydatków i powiązanych zakupów. Konflikt dowodów
 tożsamości lub brak wymaganej historii pozostawia blokadę bankRisk. Techniczny
 format i transakcja dowodu muszą również uwzględniać restore-review. Zwykła
 kopia biznesowa nie zachowuje pełnej historii takiego uzgodnienia.
+
+## Powtarzane i historyczne decyzje grupowe
+
+Dowód wersji 1 zachowuje dotychczasowy sposób wyznaczania zakresu. Wersja 2
+powtarza analizę stabilnego rodzica po awansie do członka, korzysta z osobnych
+udowodnionych baz rekordów oraz domyka zakresy wcześniejszych decyzji.
+Weryfikacja wcześniejszego dowodu ma jego oryginalny wektor i plan. Nowa
+operacja zachowuje pełny wektor i wskazuje faktycznie wybrane źródła.
+
+Odzyskanie niepełnej decyzji inicjuje prawdziwy dawny konflikt na podstawie
+UUID finansowego dowodu. Niski poziom przyczynowości wymaga tego historycznego
+konfliktu. Adapter odbiorcy osobno weryfikuje pełną grupę i wynik. Jawne
+retain może zachować liniową kontynuację wizyty sprawdzoną adapterem wizyt.
+Sekwencja próbna odbywa się w odłączonych danych przed wspólną transakcją.

@@ -5,6 +5,7 @@ import { appendLocal,canonical,covers,newLog,receive,recordMutations,recordView,
 import { timeBranch,timeBranchKey,type TimeBranch } from "./time-branch-model";
 import { businessRecords } from "./records";
 import type { Json } from "./model";
+import { planResolutionGroup } from "./group-plan";
 const origins=["11111111-1111-4111-8111-111111111111","22222222-2222-4222-8222-222222222222","33333333-3333-4333-8333-333333333333"];
 function fixture(paused=false) {
   let data=createDemoData(new Date("2026-11-23T12:00:00Z"));data.timer=null;
@@ -81,4 +82,15 @@ describe("owned time branches: receipt context does not silently resolve record 
     expect(recordMutations(op).map(c=>c.key)).toEqual([timeBranchKey(branch.id),branch.key]);
     expect(canonical(op)).toBe(wire);expect(op.changes).toHaveLength(1);
   });
+});
+
+it("keeps a foreign alternative out of the verified group cut despite STOP receipt context", () => {
+  const { result, branch, remote, root } = fixture();
+  const stopped = result.operation!;
+  const plan = planResolutionGroup(result.log, branch.key, result.log.known, 2);
+  expect(covers(stopped.context, remote)).toBe(true);
+  expect(covers(plan.cut, remote)).toBe(false);
+  expect(covers(plan.cut, root.operation!)).toBe(true);
+  expect(plan.sources.map(source => source.id)).toEqual(expect.arrayContaining([stopped.id, remote.id]));
+  expect(plan.records.find(record => record.key === branch.key)?.base.value).toEqual(remote.changes[0].before);
 });

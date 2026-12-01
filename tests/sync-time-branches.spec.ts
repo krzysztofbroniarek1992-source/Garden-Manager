@@ -402,3 +402,145 @@ test.describe("whole group decisions in persistent Chromium databases", () => {
     expect(originalReceipt).toMatchObject({ stage: "resolved", appliedRevision: null, resolvedBy: prepared.source.id });
   });
 });
+
+for (const mode of ["parallel", "recovery"] as const) {
+  test("reconstructs " + mode + " group evidence across Chromium process restarts", async ({ baseURL }) => {
+    test.setTimeout(180000);
+    const dir = await mkdtemp(path.join(tmpdir(), "gm-group-review-"));
+    let context = await chromium.launchPersistentContext(dir, { baseURL });
+    try {
+      let page = await context.newPage();
+      await boot(page);
+      const prepared = await page.evaluate(async mode => {
+        const rig = (window as any).__timeClosureRig;
+        const { A, B, C } = rig.rigs;
+        const issued = await rig.timeBase();
+        const photo = await rig.pixel("A");
+        const jpegSha = await rig.hash((await A.assets.get(photo.assetId)).image);
+        const client = { id: "history-review", name: "Synthetic history review", phone: "", email: "", notes: "" };
+        const key = "visits/timer-visit";
+        await A.repo.command((store: any) => { store.startTimer("timer-visit"); store.saveClient(client, null); }, () => 1000);
+        const original = (await A.repo.readSyncJournal()).log.operations.at(-1);
+        await B.repo.command((store: any) => store.correctJobTime("timer-visit", 9000, 3600), () => 2000);
+        await rig.send("B", "A");
+        await rig.control("A", "stop", 7000);
+        const branch = (await A.repo.readSyncJournal()).log.operations.at(-1);
+        const member = (basisOperationId: string, seconds: number) => ({
+          key, kind: "financial", evidenceId: crypto.randomUUID(),
+          intent: { kind: "visit", basisOperationId, labor: { kind: "source" },
+            time: { kind: "seconds", seconds },
+            payments: [{ id: "active-payment", action: "keep", sourceOperationId: basisOperationId }] },
+        });
+        const request = (plan: any, financial: any) => ({
+          id: crypto.randomUUID(), seed: key, token: plan.token, stateRevision: plan.stateRevision,
+          rationale: "Synthetic whole group acceptance",
+          members: [{ key: "clients/" + client.id, kind: "retain" }, financial],
+        });
+        let outcome, earlier;
+        const target = mode === "parallel" ? "C" : "B";
+        if (mode === "parallel") {
+          await rig.send("A", "B", false);
+          const left = request(await A.repo.previewSyncGroupConflict(key), member(branch.id, 6000));
+          const right = request(await B.repo.previewSyncGroupConflict(key), member(branch.id, 6500));
+          await A.repo.resolveSyncGroupConflict(left);
+          await B.repo.resolveSyncGroupConflict(right);
+          await rig.send("A", "B");
+          await rig.send("B", "C");
+          earlier = [left.id, right.id];
+          outcome = request(await C.repo.previewSyncGroupConflict(key), member(left.id, 6300));
+        } else {
+          const causal = "/src/sync/causal.ts", proof = "/src/sync/resolution-model.ts";
+          const results = "/src/sync/resolutions.ts", projection = "/src/sync/records.ts";
+          const { appendLocal, dotId } = await import(causal);
+          const { decisionKey, financialSources } = await import(proof);
+          const { applyFinancialDecision, reconstructFinancialResult } = await import(results);
+          const { businessRecords } = await import(projection);
+          const legacy = await A.repo.syncTransition((ctx: any) => {
+            const log = ctx.journal.log, evidence: any = {
+              version: 1, id: crypto.randomUUID(), key, ...financialSources(log, key), at: 8000, result: null,
+              rationale: "Synthetic historical incomplete decision", intent: member(branch.id, 6000).intent,
+            };
+            evidence.result = reconstructFinancialResult(ctx.data, evidence, log);
+            const written = appendLocal(log, [
+              { key, before: businessRecords(ctx.data).get(key), after: evidence.result },
+              { key: decisionKey(evidence.id), before: null, after: evidence },
+            ], { id: evidence.id, resolution: true });
+            ctx.data = applyFinancialDecision(ctx.data, log, written.operation);
+            ctx.revision++;
+            ctx.journal.log = written.log;
+            ctx.journal.lastRevision = ctx.revision;
+            ctx.journal.appliedLocal.push(dotId(written.operation));
+            return written.operation;
+          });
+          earlier = [legacy.id];
+          await A.repo.command((store: any) => store.correctJobTime("timer-visit", 6200, 6000), () => 9000);
+          await rig.send("A", "B");
+          outcome = { ...request(await B.repo.previewSyncGroupRecovery(legacy.id), { key, kind: "retain" }), recovery: legacy.id };
+        }
+        const before = await rig.state(target);
+        await rig.close();
+        return { issued, photo, jpegSha, client, outcome, earlier, target, original, before, key };
+      }, mode);
+      for (const id of prepared.earlier) {
+        expect(prepared.before.receiver.receipts.find((r: any) => r.operation.id === id)?.appliedRevision).toBeNull();
+      }
+      await context.close();
+      context = await chromium.launchPersistentContext(dir, { baseURL });
+      page = await context.newPage();
+      await boot(page);
+      const written = await page.evaluate(async input => {
+        const rig = (window as any).__timeClosureRig;
+        const repo = rig.rigs[input.target].repo;
+        const before = await rig.state(input.target);
+        const put = IDBObjectStore.prototype.put;
+        let failure = "";
+        IDBObjectStore.prototype.put = function (value, key) {
+          if (this.name === "sync" && key === "receiver-v1") throw new DOMException("Synthetic quota", "QuotaExceededError");
+          return put.call(this, value, key);
+        };
+        try { await repo.resolveSyncGroupConflict(input.outcome); }
+        catch (error) { failure = (error as Error).message; }
+        finally { IDBObjectStore.prototype.put = put; }
+        const rollback = await rig.state(input.target);
+        const receipt = await repo.resolveSyncGroupConflict(input.outcome);
+        const saved = await rig.state(input.target);
+        await rig.close();
+        return { before, rollback, failure, receipt, saved };
+      }, prepared);
+      expect(written.before).toEqual(prepared.before);
+      expect(written.failure).toContain("Synthetic quota");
+      expect(written.rollback).toEqual(written.before);
+      await context.close();
+      context = await chromium.launchPersistentContext(dir, { baseURL });
+      page = await context.newPage();
+      await boot(page);
+      const final = await page.evaluate(async input => {
+        const rig = (window as any).__timeClosureRig;
+        const before = await rig.state(input.target);
+        const receipt = await rig.rigs[input.target].repo.resolveSyncGroupConflict(input.outcome);
+        if (input.target === "C") await rig.send("C", "B");
+        await rig.send("B", "A"); await rig.send("B", "C");
+        const states = await Promise.all(["A", "B", "C"].map(label => rig.state(label)));
+        const sha = await rig.hash((await rig.rigs.A.assets.get(input.photo.assetId)).image);
+        await rig.close();
+        return { before, receipt, sha, states };
+      }, prepared);
+      expect(final.receipt).toEqual(written.receipt);
+      expect(final.before).toEqual(written.saved);
+      expect(final.sha).toBe(prepared.jpegSha);
+      for (const state of final.states) {
+        const { data } = state.state;
+        expect(data.jobs.find((job: any) => job.id === "timer-visit").seconds).toBe(mode === "parallel" ? 6300 : 6200);
+        expect(data.clients.filter((client: any) => client.id === prepared.client.id)).toEqual([prepared.client]);
+        expect(data.jobs.find((job: any) => job.id === "visit").reports).toEqual([prepared.issued.record]);
+        expect(data.payments.filter((payment: any) => payment.id === "active-payment")).toHaveLength(1);
+        expect(data.timer).toBeNull();
+        expect(state.journal.log.operations.find((op: any) => op.id === prepared.original.id)).toEqual(prepared.original);
+        expect(state.journal.log.operations.some((op: any) => op.id === prepared.outcome.id)).toBe(true);
+      }
+    } finally {
+      await context.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+}

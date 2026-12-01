@@ -12,7 +12,7 @@ import type { Job } from "../domain";
 import { decisionKey, financialSources, type FinancialDecisionRequest, type FinancialEvidence } from "./resolution-model";
 import { applyFinancialDecision, reconstructFinancialResult } from "./resolutions";
 import { businessRecords } from "./records";
-import type { GroupDecisionRequest } from "./group-decision";
+import { verifyGroupDecision, type GroupDecisionRequest } from "./group-decision";
 import type { Json } from "./model";
 const origins=["11111111-1111-4111-8111-111111111111","22222222-2222-4222-8222-222222222222","33333333-3333-4333-8333-333333333333"];
 class Storage {rows=new Map<string,string>();getItem(k:string){return this.rows.get(k)??null;}setItem(k:string,v:string){this.rows.set(k,v);}}
@@ -320,6 +320,64 @@ describe("owned local time closures in three independent persistent IndexedDB st
       const unchanged = await data(a);
       await send(a,b); await send(b,c); await send(c,b); await send(b,a);
       expect(await data(a)).toEqual(unchanged);
+    }
+  }, 60000);
+  it("reconciles partially overlapping proofs that started from different visit conflicts", async () => {
+    const { a, b, c } = await base();
+    const client = { id: "shared-group-client", name: "Synthetic baseline", phone: "", email: "", notes: "" };
+    const other = { ...(await job(a)), id: "other-visit", time: "14:00" };
+    await a.repo.command(s => s.saveClient(client, null));
+    await a.repo.command(s => s.saveJob(other));
+    await send(a, b); await send(b, c);
+    await a.repo.command(s => { s.startTimer("visit"); s.saveClient({ ...client, name: "Synthetic A" }, client); }, () => 1000);
+    await c.repo.command(s => { s.startTimer("other-visit"); s.saveClient({ ...client, name: "Synthetic C" }, client); }, () => 1000);
+    await b.repo.command(s => s.correctJobTime("visit", 9000, 3600));
+    await b.repo.command(s => s.correctJobTime("other-visit", 9000, 3600));
+    await send(b, a); await send(b, c);
+    const clientKey = "clients/" + client.id;
+    const review = async (target: Replica, visitId: string, seconds: number) => {
+      await target.repo.command(s => s.stopTimer(), () => 7000);
+      const branch = (await log(target)).operations.at(-1)!;
+      const key = "visits/" + visitId;
+      const plan = await target.repo.previewSyncGroupConflict(key);
+      expect(plan.records.map(record => record.key)).toEqual([clientKey, key]);
+      const request: GroupDecisionRequest = {
+        id: crypto.randomUUID(), seed: key, token: plan.token, stateRevision: plan.stateRevision,
+        rationale: "Synthetic earlier group review",
+        members: [{ key: clientKey, kind: "retain" }, { key, kind: "financial", evidenceId: crypto.randomUUID(),
+          intent: { kind: "visit", basisOperationId: branch.id,
+            labor: { kind: "source" }, time: { kind: "seconds", seconds }, payments: [] } }],
+      };
+      await target.repo.resolveSyncGroupConflict(request);
+      return (await log(target)).operations.find(o => o.id === request.id)!;
+    };
+    const left = await review(a, "visit", 6000);
+    const right = await review(c, "other-visit", 6500);
+    await send(a, b, false); await send(c, b);
+    const plan = await b.repo.previewSyncGroupConflict(clientKey);
+    expect(plan.records.map(record => record.key)).toEqual([clientKey, "visits/other-visit", "visits/visit"]);
+    expect(plan.groups).toEqual(expect.arrayContaining([left, right]));
+    const req: GroupDecisionRequest = {
+      id: crypto.randomUUID(), seed: clientKey, token: plan.token, stateRevision: plan.stateRevision,
+      rationale: "Synthetic union of earlier atomic choices",
+      members: [{ key: clientKey, kind: "source", operationId: left.id },
+        { key: "visits/other-visit", kind: "retain" }, { key: "visits/visit", kind: "retain" }],
+    };
+    await b.repo.resolveSyncGroupConflict(req);
+    const journal = await log(b);
+    const decision = journal.operations.find(o => o.id === req.id)!;
+    const damaged = structuredClone(journal);
+    const altered = damaged.operations.find(o => o.id === left.id)!;
+    altered.changes.find(change => change.key === clientKey)!.after = { ...client, name: "Tampered prior result" };
+    const currentB = await data(b);
+    expect(() => verifyGroupDecision(currentB, damaged, decision)).toThrow("GROUP_PROOF");
+    await send(b, a); await send(b, c);
+    for (const r of [a, b, c]) {
+      const current = await data(r);
+      expect(current.clients.find(v => v.id === client.id)?.name).toBe("Synthetic A");
+      expect(current.jobs.find(v => v.id === "visit")?.seconds).toBe(6000);
+      expect(current.jobs.find(v => v.id === "other-visit")?.seconds).toBe(6500);
+      expect((await log(r)).operations).toEqual(expect.arrayContaining([left, right, decision]));
     }
   }, 60000);
   it.each([false, true])("recovers an already committed legacy fragment, later correction=%s", async later => {

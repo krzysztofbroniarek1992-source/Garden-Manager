@@ -320,3 +320,22 @@ pełnego zakresu decyzji i świadomego wyboru. Causal tombstone pozostaje
 w dzienniku także po przywróceniu. Odbiorca sprawdza istniejące powiązania
 i wszystkie referencje z oryginalnego kontekstu. Powiązany klient oraz
 usuwanie wizyt, ogrodów lub innych członków wymagają dalszego adaptera.
+
+### Macierz akceptacyjna 5c2c
+
+| Kryterium | Status |
+| --- | --- |
+| Własny PAUSE/RESUME/STOP w konflikcie | Wdrożone, lokalna gałąź i oryginalne sekundy |
+| Pełna grupa ze wspólnym korzeniem, CAS, rollback, replay i trwałe potwierdzenia | Wdrożone |
+| Dwie i trzy równoległe rozbieżne decyzje, suma nakładających się zakresów | Wdrożone dla obsługiwanych członków i udowodnionej bazy każdego z nich |
+| Historyczne applied oraz odzyskanie niezastosowanej starej grupy | Wdrożone dla kompletnego dowodu i obsługiwanych liniowych kontynuacji wizyty |
+| Jawne usunięcie lub przywrócenie niepowiązanego klienta | Wdrożone |
+| Zależne usunięcie obejmujące lokalne zdjęcia, dokumenty lub rozliczenia | Docelowa odmowa wykonywania kaskady przez ten adapter |
+| Brak dyspozycji, zmieniony dowód, nieaktualny token, cykl, limit rozmiaru | Docelowa odmowa zachowująca dane |
+| Równoległe zgodne migawki całych decyzji bez bieżącego konfliktu | Blokada do odrębnego rozstrzygnięcia tożsamości dowodów |
+| Późniejsze nieliniowe przejścia finansowe i usunięcia innych jednostek | Tymczasowa blokada do planu wszystkich zależności |
+| Niezależne korzenie oraz konta CSV | Uzgodnienie tożsamości w osobnym onboardingu, dotychczasowe blokady obowiązują |
+| Restore-review, pełne archiwum audytu, retencja | Późniejszy etap GM-011B |
+| Warstwa natywna, GUI, odbiór fizyczny i GM-011C | Poza tym checkpointem |
+
+Szczegóły sprawdzonych przebiegów, SHA i linki do logów są w opisie PR #29.
