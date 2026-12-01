@@ -143,7 +143,7 @@ function outcomes(data: Data, log: ReplicaLog, scope: GroupScope, proof: GroupEv
     const shared = record.view.heads.length > 1 ?
       coherentRecordBase({ ...log, operations: log.operations.filter(o => covers(scope.context, o)) },
         record.key, record.view.heads.map(head => known.get(dotId(head))!)) : null;
-    if (shared && shared.status !== "value")
+    if (record.rootOperations.length > 1 || shared && shared.status !== "value")
       blocked("Niezależne korzenie wymagają potwierdzenia tożsamości: " + record.key);
     let result: Json;
     if (kind === "visits" || kind === "expenses") {
@@ -164,6 +164,15 @@ function outcomes(data: Data, log: ReplicaLog, scope: GroupScope, proof: GroupEv
         const source = record.alternatives.find(v => v.operationId === member.operationId);
         if (!source || source.after === null) return blocked("Nie wybrano aktywnego źródła rekordu.");
         result = source.after;
+        if (record.view.reason === "fields") {
+          const selected = source.after as Record<string, Json>;
+          const merged = { ...record.view.value as Record<string, Json> };
+          for (const field of record.view.conflicts) {
+            if (Object.hasOwn(selected, field.field)) merged[field.field] = selected[field.field];
+            else delete merged[field.field];
+          }
+          result = merged;
+        }
       } else return blocked("Rekord podstawowy wymaga jawnego potwierdzenia wartości lub wyboru źródła.");
     } else return blocked("Typ " + kind + " nie jest obsługiwany w grupie.");
     return { key: record.key, before: conflict ? null : record.view.value, after: result };
@@ -222,5 +231,5 @@ export function applyGroupDecision(data: Data, log: ReplicaLog, materialized: Re
     blocked("Adapter nie zapisał całego wyniku grupy.");
   for (const [key, value] of current) if (!allowed.has(key) && !same(actual.get(key) ?? null, value))
     blocked("Grupa naruszyłaby rekord poza planem.");
-  return { data: next, pending };
+  return { data: next, pending, sources: scope.sources };
 }

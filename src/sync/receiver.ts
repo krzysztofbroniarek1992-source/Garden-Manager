@@ -348,7 +348,7 @@ function simulate(c: ReceiverContext) {
             continue;
           }
           const result = applyGroupDecision(data, c.journal.log, log, ids, o);
-          if (result.pending.some(source => operationHasReportCollision(source, c.receiver.reportConflicts ?? [])))
+          if (result.sources.some(source => operationHasReportCollision(source, c.receiver.reportConflicts ?? [])))
             throw new ApplyBlocked("domain", "ATOMIC_GROUP: Konflikt wydanego dokumentu w historii grupy.");
           data = result.data;
           log.operations.push(o);

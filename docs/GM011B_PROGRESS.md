@@ -717,3 +717,11 @@ samej kwocie oraz zachowanie zatwierdzenia, wydanego raportu i JPEG.
 Dodatkowe przypadki trwałego odbiorcy sprawdzają odrzucenie dowodu z brakującym
 rekordem i bezpieczną blokadę dwóch równoległych decyzji grupowych. Ta blokada
 nie oznacza obsługi kolejnego świadomego rozstrzygnięcia tych dwóch całych grup.
+
+### Weryfikacja wspólnych korzeni w decyzji grupowej
+
+Model pokazuje oryginalne korzenie każdego zapisywanego członka. Identyczna
+migawka z dwóch niezależnych operacji utworzenia nie upoważnia do połączenia
+tożsamości. Test Chromium tworzy wspólnego klienta na A i przekazuje go B/C
+przed konkurencyjnymi zmianami. Dodatkowy test sprawdza odmowę nad identycznymi
+niezależnymi korzeniami przy zachowanym prawidłowym lokalnym STOP.

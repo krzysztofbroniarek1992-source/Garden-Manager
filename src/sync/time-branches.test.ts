@@ -290,6 +290,31 @@ describe("owned local time closures in three independent persistent IndexedDB st
       expect(recordView(await log(c), "visits/visit").status).toBe("conflict");
     }
   }, 60000);
+  it("does not turn equally named same-ID companion roots into common history", async () => {
+    const { a, b } = await base();
+    const client = { id: "group-independent", name: "Synthetic equal snapshot", phone: "", email: "", notes: "" };
+    await a.repo.command(s => { s.startTimer("visit"); s.saveClient(client, null); }, () => 1000);
+    await b.repo.command(s => s.saveClient(client, null));
+    await b.repo.command(s => s.correctJobTime("visit", 9000, 3600));
+    await send(b, a);
+    await a.repo.command(s => s.stopTimer(), () => 7000);
+    const branch = (await log(a)).operations.at(-1)!;
+    const plan = await a.repo.previewSyncGroupConflict("visits/visit");
+    expect(plan.records.find(record => record.key === "clients/group-independent")?.rootOperations).toHaveLength(2);
+    const before = await a.repo.read();
+    const journal = await a.repo.readSyncJournal();
+    await expect(a.repo.resolveSyncGroupConflict({
+      id: crypto.randomUUID(), seed: plan.seed, token: plan.token, stateRevision: plan.stateRevision,
+      rationale: "Synthetic independent root check",
+      members: [{ key: "clients/group-independent", kind: "retain" },
+        { key: "visits/visit", kind: "financial", evidenceId: crypto.randomUUID(),
+          intent: { kind: "visit", basisOperationId: branch.id,
+            labor: { kind: "source" }, time: { kind: "seconds", seconds: 6000 }, payments: [] } }],
+    })).rejects.toThrow("Niezależne korzenie");
+    expect(await a.repo.read()).toEqual(before);
+    expect(await a.repo.readSyncJournal()).toEqual(journal);
+    expect((await data(a)).timer).toBeNull();
+  }, 60000);
   it("stops an owned branch but refuses to invent common history for independent same-ID visits",async()=>{
     const a=await replica(0),b=await replica(1);
     const make=(title:string):Job=>({id:"visit",gardenId:"garden-1",title,date:"2026-11-23",time:"09:00",status:"planned",

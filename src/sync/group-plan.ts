@@ -132,6 +132,8 @@ export function planResolutionGroup(log: ReplicaLog, seed: string, at: Vector = 
       key,
       view,
       base: recordView(log, key, cut),
+      rootOperations: (writes.get(key) ?? []).filter(({ operation, change }) =>
+        !operation.resolution && change.before === null && change.after !== null).map(row => row.operation.id).sort(),
       alternatives: view.heads.map(dot => {
         const operation = originOf(dot);
         return { operationId: operation.id, ...groupBusinessWrites(operation).find(change => change.key === key)! };

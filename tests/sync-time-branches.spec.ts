@@ -279,9 +279,11 @@ test.describe("whole group decisions in persistent Chromium databases", () => {
       const issued = await rig.timeBase();
       const photo = await rig.pixel("A");
       const sha = await rig.hash((await A.assets.get(photo.assetId)).image);
+      const existing = { id: "shared-review-client", name: "Synthetic common root", phone: "", email: "", notes: "" };
+      await A.repo.command((store: any) => store.saveClient(existing, null));
+      await rig.send("A", "B"); await rig.send("B", "C");
       const baseline = await rig.data("A");
       const client = { id: "group-client", name: "Synthetic group", phone: "", email: "", notes: "" };
-      const existing = baseline.clients.find((c: any) => c.id === "client-1");
       await A.repo.command((store: any) => {
         store.startTimer("timer-visit");
         store.saveClient(client, null);
@@ -311,7 +313,7 @@ test.describe("whole group decisions in persistent Chromium databases", () => {
         id: crypto.randomUUID(), seed: preview.seed, token: preview.token, stateRevision: preview.stateRevision,
         rationale: "Synthetic review of the complete overlapping groups",
         members: [
-          { key: "clients/client-1", kind: "source", operationId: overlap.id },
+          { key: "clients/shared-review-client", kind: "source", operationId: overlap.id },
           { key: "clients/group-client", kind: "retain" },
           { key: "visits/timer-visit", kind: "financial", evidenceId: crypto.randomUUID(),
             intent: { kind: "visit", basisOperationId: branch.id, labor: { kind: "source" },
@@ -332,7 +334,7 @@ test.describe("whole group decisions in persistent Chromium databases", () => {
       return { request, original, overlap, issued, photo, sha, baseline, source, receipt, incomplete, stale, unchanged,
         conflictKeys: preview.records.filter((record: any) => record.view.status === "conflict").map((record: any) => record.key) };
     });
-    expect(prepared.conflictKeys).toEqual(["clients/client-1", "visits/timer-visit"]);
+    expect(prepared.conflictKeys).toEqual(["clients/shared-review-client", "visits/timer-visit"]);
     expect(prepared.incomplete).toContain("GROUP_PROOF");
     expect(prepared.stale).toContain("Plan grupy zmienił się");
     expect(prepared.unchanged).toBe(true);
@@ -386,7 +388,7 @@ test.describe("whole group decisions in persistent Chromium databases", () => {
       expect(replica.state.data.timer).toBeNull();
       expect(replica.state.data.jobs.find((j: any) => j.id === "timer-visit").seconds).toBe(6500);
       expect(replica.state.data.clients.find((c: any) => c.id === "group-client").notes).toBe("Synthetic overlap");
-      expect(replica.state.data.clients.find((c: any) => c.id === "client-1").name).toBe("Synthetic decision A");
+      expect(replica.state.data.clients.find((c: any) => c.id === "shared-review-client").name).toBe("Synthetic decision A");
       expect(replica.state.data.payments.filter((p: any) => p.id.startsWith("group-payment-"))
         .map((p: any) => [p.id, p.amountCents]).sort()).toEqual([["group-payment-a", 1000], ["group-payment-b", 1000]]);
       const protectedJob = replica.state.data.jobs.find((j: any) => j.id === "visit");
