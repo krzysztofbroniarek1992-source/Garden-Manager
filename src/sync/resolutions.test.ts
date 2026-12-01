@@ -217,11 +217,14 @@ describe("5c2c controlled decisions in three separate durable IndexedDB stores",
     await b.repo.resolveFinancialSyncConflict(request(other,{time:{kind:"seconds",seconds:150}}));
     expect((await data(b)).jobs.find(j=>j.id==="other")!.seconds).toBe(150);
     expect((await data(b)).timer).toEqual(timer);
-    // Honest safety boundary: current command causality cannot append STOP to
-    // this known conflict. It fails closed instead of losing either branch.
     const before=await b.repo.read();
-    await expect(b.repo.command(s=>s.stopTimer(),()=>5000)).rejects.toThrow();
-    expect(await b.repo.read()).toEqual(before);
+    await b.repo.command(s=>s.stopTimer(),()=>5000);
+    const closed=await b.repo.read();
+    expect(closed.data.timer).toBeNull();
+    expect(closed.data.jobs.find(j=>j.id==="visit")!.seconds).toBe(original.seconds+4);
+    expect(closed.data.jobs.find(j=>j.id==="visit")!.timeHistory!.at(-1)!.kind).toBe("stopped");
+    expect(closed.data.payments).toEqual(before.data.payments);
+    expect((await b.repo.readSyncReceiver())!.conflicts.find(c=>c.id===cf.id)!.status).not.toBe("resolved");
   },30000);
   it("does not split a pending older multi-record command into a financial decision",async()=>{
     const {a,b,c}=await base();

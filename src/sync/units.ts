@@ -1,3 +1,4 @@
+import { validateTimeBranchValue } from "./time-branches";
 import { isDecisionKey, validateFinancialEvidence } from "./resolution-model";
 import { validateReportDocumentValue } from "./report-documents";
 import type { Data } from "../domain";
@@ -6,6 +7,7 @@ import { applyFinance, financeEligibility, financeParents, isFinance, validateFi
 import { type Json, type Operation } from "./model";
 export { financeParents };
 export function validateIncomingValue(data:Data,key:string,value:Json) {
+  validateTimeBranchValue(data,key,value);
   if(isDecisionKey(key)) { if(value!==null)validateFinancialEvidence(value); }
   validateReportDocumentValue(key,value);
   validateBasicValue(data,key,value);

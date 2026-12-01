@@ -1,5 +1,7 @@
+import { validateTimeBranchLinks } from "./time-branch-model";
+import { hasOwnedTimeBranch,ownedTimerMutation } from "./time-branches";
 import type { Data } from "../domain";
-import { appendLocal, canonical, newLog, validateOperation, validateVector, dominates, dotId, validateCausalContext } from "./causal";
+import { appendLocal, canonical, newLog, validateOperation, validateVector, dominates, dotId, validateCausalContext, same } from "./causal";
 import { SyncError, syncLimits, type ReplicaLog, type Vector } from "./model";
 import { businessRecords, recordChanges } from "./records";
 import { bootstrapGroups } from "./bootstrap";
@@ -40,6 +42,8 @@ export function validateJournal(value: unknown): asserts value is JournalState {
     if (!dominates(known, op.context) || (known[op.origin] ?? 0) !== op.sequence - 1 ||
       dots.has(dotId(op)) || ids.has(op.id)) throw invalid();
     validateCausalContext(op, (origin, sequence) => predecessors.get(dotId({ origin, sequence })));
+    if(op.changes.some(c=>c.key.startsWith("localTimeBranches/")))
+      validateTimeBranchLinks({...l,operations:l.operations.filter(p=>dots.has(dotId(p)))},op,same);
     predecessors.set(dotId(op), op);
     dots.add(dotId(op)); ids.add(op.id); known[op.origin] = op.sequence;
   }
@@ -81,8 +85,21 @@ export function captureJournal(journal: JournalState, before: Data, after: Data,
     if(risk)throw new SyncError("CONFLICT",risk);
   }
   let result:ReturnType<typeof appendLocal>;
-  try {result=appendLocal(journal.log,change);}
+  try {
+    const branch=!restored&&journal.mode==="active"&&hasOwnedTimeBranch(journal.log,before)?
+      ownedTimerMutation(journal.log,before,after,change):null;
+    result=branch?appendLocal(journal.log,[branch],{id:(branch.after as unknown as {id:string}).id}):appendLocal(journal.log,change);
+  }
   catch(error) {
+    if(!restored&&journal.mode==="active"&&error instanceof SyncError&&["CONFLICT","PRECONDITION"].includes(error.code)) {
+      const branch=ownedTimerMutation(journal.log,before,after,change);
+      if(branch) {
+        result=appendLocal(journal.log,[branch],{id:(branch.after as unknown as {id:string}).id});
+        const next={...journal,log:result.log,lastRevision:afterRevision,
+          appliedLocal:[...journal.appliedLocal,dotId(result.operation!)]};
+        validateJournal(next);return next;
+      }
+    }
     // A business restore can intentionally replace a local materialization
     // behind already RECEIVED but unapplied report/financial history. Do not
     // forge a before value or rewrite those operations to make a rollback fit.

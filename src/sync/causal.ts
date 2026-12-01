@@ -117,14 +117,7 @@ export function recordView(log: ReplicaLog, key: string, at?: Vector): RecordVie
   const first = heads[0].change.after;
   if (heads.every(x => same(x.change.after, first)))
     return { ...view, value: structuredClone(first), status: first === null ? "deleted" : "value" };
-  const commonAncestor = (ops: Operation[]) => {
-    const context: Vector = {};
-    for (const [origin, n] of Object.entries(ops[0].context)) {
-      const shared = Math.min(n, ...ops.slice(1).map(o => o.context[origin] ?? 0));
-      if (shared > 0) context[origin] = shared;
-    }
-    return recordView(log, key, context);
-  };
+  const commonAncestor = (ops: Operation[]) => recordBase(log,key,ops);
   const conflict = (reason: NonNullable<RecordView["reason"]>, conflicts?: FieldConflict[]): RecordView => {
     if (!conflicts) {
       const ancestor = commonAncestor(heads.map(h => h.op));
@@ -164,6 +157,32 @@ export function recordView(log: ReplicaLog, key: string, at?: Vector): RecordVie
     } else if (winner.exists) output[name] = structuredClone(winner.value);
   }
   return conflicts.length ? { ...conflict("fields", conflicts), value: output } : { ...view, status: "value", value: output };
+}
+/** Common RECORD ancestry, distinct from receipt-vector intersection. */
+export function recordBase(log:ReplicaLog,key:string,heads:Operation[]):RecordView {
+  if(!log.operations.some(o=>key.startsWith("visits/")&&timeBranch(o,same)?.key===key)) {
+    const context:Vector={};
+    for(const [origin,n] of Object.entries(heads[0]?.context??{})) {
+      const shared=Math.min(n,...heads.slice(1).map(o=>o.context[origin]??0));
+      if(shared)context[origin]=shared;
+    }
+    return recordView(log,key,context);
+  }
+  const writes=log.operations.filter(o=>recordMutations(o).some(c=>c.key===key)),
+    byId=new Map(writes.map(o=>[o.id,o])),memo=new Map<string,Set<string>>(),visiting=new Set<string>();
+  const ancestors=(o:Operation):Set<string>=>{
+    const old=memo.get(o.id);if(old)return old;
+    if(visiting.has(o.id))throw new SyncError("INVALID","Cykliczny audyt gałęzi czasu.");
+    visiting.add(o.id);
+    const branch=timeBranch(o,same);
+    const parent=branch?byId.get(branch.parentId):undefined;
+    const result=branch?(parent?new Set([parent.id,...ancestors(parent)]):new Set<string>()):
+      new Set(writes.filter(p=>covers(o.context,p)).map(p=>p.id));
+    visiting.delete(o.id);memo.set(o.id,result);return result;
+  };
+  let common=heads.length?new Set(ancestors(heads[0])):new Set<string>();
+  for(const h of heads.slice(1)){const ids=ancestors(h);common=new Set([...common].filter(id=>ids.has(id)));}
+  return recordView({...log,operations:log.operations.filter(o=>common.has(o.id)),waiting:[]},key);
 }
 /** Every causal frontier must include the dependencies of its own entries.
  * A peer must not construct a snapshot that could never have existed. */

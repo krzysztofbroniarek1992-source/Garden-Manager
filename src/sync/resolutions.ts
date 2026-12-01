@@ -1,3 +1,4 @@
+import { timeBranch } from "./time-branch-model";
 /** Controlled 5c2c adapter. This is not exposed through LAN or Electron IPC. */
 import type { Data, Job, Payment } from "../domain";
 import type { Expense } from "../expenses/model";
@@ -5,7 +6,7 @@ import { validateData } from "../data/repository";
 import { checkJobAvailability } from "../availability/commands";
 import { applyBank } from "./bank";
 import { ApplyBlocked, keyParts } from "./basic";
-import { covers, same } from "./causal";
+import { covers, recordMutations, same } from "./causal";
 import { validateFinanceValue } from "./finance";
 import type { Json, Operation, ReplicaLog } from "./model";
 import { SyncError } from "./model";
@@ -25,7 +26,7 @@ function chosen(e:FinancialEvidence) {
 }
 /** No arbitrary target is trusted. Every receiver rebuilds the result from the
  * same bounded intent and immutable source evidence, without running commands. */
-export function reconstructFinancialResult(data:Data,e:FinancialEvidence):Json {
+export function reconstructFinancialResult(data:Data,e:FinancialEvidence,log?:ReplicaLog):Json {
   if(!e.baseAvailable || e.base===null || e.sources.some(s=>s.after===null))
     hold("ANCESTRY","Niezależne korzenie lub usunięcie wymagają uzgodnienia historii.");
   for(const s of e.sources)validateFinanceValue(data,e.key,s.after);
@@ -34,10 +35,16 @@ export function reconstructFinancialResult(data:Data,e:FinancialEvidence):Json {
   if(e.intent.kind==="visit") {
     const intent=e.intent, values=e.sources.map(s=>s.after as unknown as VisitUnit),
       value=structuredClone(basis.after as unknown as VisitUnit);
+    const baseJob=(e.base as unknown as VisitUnit).job;
+    const lifecycle=!!log&&e.sources.some(s=>{
+      const op=log.operations.find(o=>o.id===s.operationId);return op&&timeBranch(op,same)?.action==="stop";
+    })&&[baseJob,...values.map(v=>v.job)].every(j=>["planned","in-progress"].includes(j.status))&&
+      values.filter(v=>v.job.status!==baseJob.status).every(v=>(v.job.timeHistory??[])
+        .slice((baseJob.timeHistory??[]).length).some(event=>event.kind==="started"));
     const frame=(v:VisitUnit)=>{
-      const {seconds,timeHistory,settlement,...job}=v.job;
+      const {seconds,timeHistory,settlement,status,...job}=v.job;
       void seconds;void timeHistory;void settlement;
-      return {job,reportIdentities:v.reportIdentities};
+      return {job:{...job,...(lifecycle?{}:{status})},reportIdentities:v.reportIdentities};
     };
     for(const source of e.sources) {
       validateSourceApprovalTransition(source.before as unknown as VisitUnit|null,source.after as unknown as VisitUnit);
@@ -120,9 +127,10 @@ export function reconstructFinancialResult(data:Data,e:FinancialEvidence):Json {
  * which stays in the log even when its proposed business result is superseded. */
 export function financialAncestors(log:ReplicaLog,o:Operation,settled:Set<string>) {
   const e=verifyFinancialEvidence(log,o),pending=log.operations.filter(p=>covers(o.context,p)&&
-    !settled.has(p.origin+":"+p.sequence)&&p.changes.some(c=>c.key===e.key));
+    !settled.has(p.origin+":"+p.sequence)&&recordMutations(p).some(c=>c.key===e.key));
   for(const p of pending) {
     if(p.changes.length===1&&p.changes[0].key===e.key)continue;
+    if(timeBranch(p,same)?.key===e.key)continue;
     if(hasFinancialDecision(p)) {
       const prior=verifyFinancialEvidence(log,p);
       if(prior.key===e.key)continue;
@@ -132,7 +140,7 @@ export function financialAncestors(log:ReplicaLog,o:Operation,settled:Set<string
   return pending;
 }
 export function applyFinancialDecision(data:Data,log:ReplicaLog,o:Operation):Data {
-  const e=verifyFinancialEvidence(log,o),result=reconstructFinancialResult(data,e);
+  const e=verifyFinancialEvidence(log,o),result=reconstructFinancialResult(data,e,log);
   if(!same(result,e.result))throw new SyncError("INVALID","Wynik decyzji nie wynika ze zweryfikowanej intencji.");
   const {id,kind}=keyParts(e.key);
   let next=structuredClone(data);
@@ -140,7 +148,11 @@ export function applyFinancialDecision(data:Data,log:ReplicaLog,o:Operation):Dat
     const value=result as unknown as VisitUnit,existing=data.jobs.find(j=>j.id===id);
     if(data.timer?.jobId===id)hold("TIMER","Lokalny aktywny stoper chroni tę wizytę.");
     if(!existing)throw new ApplyBlocked("dependency","FINANCIAL_PARENT: Najpierw zastosuj wizytę nadrzędną.");
-    if(open(existing))hold("OPEN_TIME","Lokalna historia ma otwarty pomiar; najpierw odbierz jego zakończenie.");
+    if(open(existing)&&!e.sources.some(s=>{
+      const closed=s.after as unknown as VisitUnit,history=existing.timeHistory??[];
+      return !open(closed.job)&&(closed.job.timeHistory??[]).length>history.length&&
+        same((closed.job.timeHistory??[]).slice(0,history.length),history);
+    }))hold("OPEN_TIME","Brak udowodnionego zakończenia źródłowej otwartej historii.");
     if(existing.gardenId!==value.job.gardenId)hold("OWNER","Nie można przenieść historii do innego ogrodu.");
     // Issued reports are not part of this decision, regardless of new balances.
     const reports=(existing.reports??[]).map(r=>({id:r.id,number:r.number,version:r.version,

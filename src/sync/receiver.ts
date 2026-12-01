@@ -1,3 +1,5 @@
+import { timeBranch } from "./time-branch-model";
+import { applyTimeBranch } from "./time-branches";
 import { hasFinancialDecision, reconstructFinancialResult, applyFinancialDecision, financialAncestors } from "./resolutions";
 import { decisionKey, financialSources, verifyFinancialEvidence, validateDecisionRequest, type FinancialDecisionRequest, type FinancialEvidence } from "./resolution-model";
 import { applyReportCohort } from "./report-apply";
@@ -5,10 +7,10 @@ import { documentRegistry, validateChecks, validateAvailability } from "./report
 import { registerReportCollisions, validateReportCollisions, validateNamespaceOperation, operationHasReportCollision } from "./report-registry";
 import type { Data } from "../domain";
 import {
-  appendLocal, canonical, covers, dominates, dotId, receive, recordView, same, validateOperation,
+  appendLocal, canonical, covers, dominates, dotId, receive, recordView, recordBase, recordMutations, same, validateOperation,
 } from "./causal";
 import { type JournalState, validateJournal } from "./journal";
-import { SyncError, syncLimits, type Json, type Operation, type ReplicaLog, type Vector } from "./model";
+import { SyncError, syncLimits, type Json, type Operation, type ReplicaLog } from "./model";
 import { businessRecords, validateWireProjection } from "./records";
 import { ApplyBlocked, applyBasic, eligibility, keyParts } from "./basic";
 import { eligibilityUnits, applyUnits, financeParents, validateIncomingValue } from "./units";
@@ -66,11 +68,12 @@ export function validateReceiver(r: ReceiverState, j: JournalState) {
       !(v.resolvedBy === null || j.log.operations.some(o => o.id === v.resolvedBy && o.resolution)))
       throw new SyncError("INVALID", "Nieprawidłowy rejestr konfliktów.");
     const heads=v.operations.map(id=>j.log.operations.find(o=>o.id===id));
-    if(!heads.length || heads.some(o=>!o || !o.changes.some(x=>x.key===v.key)) ||
+    if(!heads.length || heads.some(o=>!o || !recordMutations(o).some(x=>x.key===v.key)) ||
       canonical(heads.map(o=>({origin:o!.origin,sequence:o!.sequence})))!==v.token ||
       v.remote.length!==heads.length || new Set(v.remote.map(x=>x.operationId)).size!==heads.length ||
       v.remote.some(remote=>{
-        const source=heads.find(o=>o?.id===remote.operationId)?.changes.find(x=>x.key===v.key);
+        const sourceOp=heads.find(o=>o?.id===remote.operationId);
+        const source=sourceOp?recordMutations(sourceOp).find(x=>x.key===v.key):undefined;
         return !source || !same(source.after,remote.value);
       }) || v.status==="resolved" && !j.log.operations.some(o=>o.id===v.resolvedBy && o.resolution &&
         o.changes.some(x=>x.key===v.key) && heads.every(h=>covers(o.context,h!))))
@@ -183,7 +186,7 @@ export function receiveDurably(c: ReceiverContext, incoming: readonly unknown[])
         if(hasFinancialDecision(o)) {
           const e=verifyFinancialEvidence(c.journal.log,o);
           try {
-            if(!same(reconstructFinancialResult(c.data,e),e.result))
+            if(!same(reconstructFinancialResult(c.data,e,c.journal.log),e.result))
               throw new SyncError("INVALID","Wynik finansowy nie wynika z intencji źródła.");
           } catch(error) {
             if(!(error instanceof ApplyBlocked))throw error;
@@ -207,7 +210,7 @@ export function receiveDurably(c: ReceiverContext, incoming: readonly unknown[])
 }
 const signature = (log: ReplicaLog, key: string) => canonical(recordView(log,key).heads);
 function registerConflicts(c: ReceiverContext) {
-  const keys = new Set(c.receiver.receipts.flatMap(r=>r.operation.changes.map(x=>x.key)));
+  const keys = new Set(c.receiver.receipts.flatMap(r=>recordMutations(r.operation).map(x=>x.key)));
   const local = businessRecords(c.data);
   for (const key of keys) {
     const view=recordView(c.journal.log,key);
@@ -216,17 +219,12 @@ function registerConflicts(c: ReceiverContext) {
     if (open?.token===token) continue;
     if (open) open.status="superseded";
     const heads=view.heads.map(h=>c.journal.log.operations.find(o=>dotId(o)===dotId(h))!);
-    const context: Vector={};
-    for (const [origin,n] of Object.entries(heads[0].context)) {
-      const shared=Math.min(n,...heads.slice(1).map(o=>o.context[origin]??0));
-      if (shared) context[origin]=shared;
-    }
-    const base=recordView(c.journal.log,key,context);
+    const base=recordBase(c.journal.log,key,heads);
     c.receiver.conflicts.push({
       id:crypto.randomUUID(),key,kind:keyParts(key).kind,token,operations:heads.map(o=>o.id),
       baseAvailable:base.status==="value" || base.status==="deleted",base:base.status==="value" || base.status==="deleted" ? base.value : null,
       local:structuredClone(local.get(key)??null),
-      remote:heads.map(o=>({operationId:o.id,value:structuredClone(o.changes.find(x=>x.key===key)!.after)})),
+      remote:heads.map(o=>({operationId:o.id,value:structuredClone(recordMutations(o).find(x=>x.key===key)!.after)})),
       fields:structuredClone(view.conflicts),reason:view.reason!,status:"open",resolvedBy:null,
     });
   }
@@ -241,7 +239,7 @@ function materialized(c: ReceiverContext, ids: Set<string>): ReplicaLog {
 }
 function pendingAncestors(c: ReceiverContext, o: Operation, ids: Set<string>) {
   const keys=new Set(o.changes.map(x=>x.key));
-  return c.journal.log.operations.filter(p=>covers(o.context,p) && !ids.has(dotId(p)) && p.changes.some(x=>keys.has(x.key)));
+  return c.journal.log.operations.filter(p=>covers(o.context,p) && !ids.has(dotId(p)) && recordMutations(p).some(x=>keys.has(x.key)));
 }
 function checkParents(c:ReceiverContext,o:Operation,ids:Set<string>,data:Data=c.data) {
   for(const parent of financeParents(data,o)) {
@@ -309,6 +307,23 @@ function simulate(c: ReceiverContext) {
       try {
         if(operationHasReportCollision(o,c.receiver.reportConflicts??[])) {
           row.stage="conflict";row.reason="REPORT_COLLISION: Tożsamość lub numer dokumentu wymaga świadomego uzgodnienia; zachowano oryginały.";continue;
+        }
+        const branch=timeBranch(o,same);
+        if(branch) {
+          if(recordView(c.journal.log,branch.key).status==="conflict"||
+            c.journal.log.operations.some(p=>p.resolution&&!ids.has(dotId(p))&&covers(p.context,o)&&p.changes.some(x=>x.key===branch.key))) {
+            row.stage="conflict";row.reason="TIME_BRANCH_CONFLICT: Własny STOP nie rozstrzyga obcej historii.";continue;
+          }
+          const projected={...o,changes:recordMutations(o).filter(x=>x.key===branch.key)};
+          checkParents(c,projected,ids,data);
+          if(pendingAncestors(c,projected,ids).length) {
+            row.stage="waiting-records";row.reason="TIME_BRANCH_PARENT: Oczekuje na zastosowanie własnego poprzednika.";continue;
+          }
+          const actual=recordView(log,branch.key),current=businessRecords(data).get(branch.key)??null;
+          if(actual.status==="conflict"||!same(actual.value,current))
+            throw new ApplyBlocked("domain","TIME_BRANCH_BASE: Niespójna materializowana historia.");
+          data=applyTimeBranch(data,o);log.operations.push(o);ids.add(id);actions.push(id);
+          row.stage="planned";row.reason="";progress=true;continue;
         }
         if(hasFinancialDecision(o)) {
           const evidence=verifyFinancialEvidence(c.journal.log,o);
@@ -501,7 +516,7 @@ export function decideFinancialConflict(c:ReceiverContext,request:FinancialDecis
   const evidence:FinancialEvidence={version:1,id:request.id,key:conflict.key,...proof,
     intent:structuredClone(request.intent),rationale:request.rationale,at:Date.now(),result:null};
   // Evidence shape and the exact controlled outcome are validated again below.
-  evidence.result=reconstructFinancialResult(c.data,evidence);
+  evidence.result=reconstructFinancialResult(c.data,evidence,c.journal.log);
   const before=businessRecords(c.data).get(conflict.key)??null;
   const appended=appendLocal(c.journal.log,[
     {key:conflict.key,before,after:evidence.result},

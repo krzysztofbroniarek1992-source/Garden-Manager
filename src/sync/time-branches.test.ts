@@ -1,0 +1,116 @@
+import { afterEach,describe,expect,it,vi } from "vitest";
+import { IDBFactory,IDBObjectStore } from "fake-indexeddb";
+import { AtomicRepository } from "../data/atomic";
+import { createDemoData } from "../data/demo";
+import { STORAGE_KEY,validateData } from "../data/repository";
+import { JOURNAL_KEY } from "./journal";
+import { recordView,canonical } from "./causal";
+import { timeBranch } from "./time-branch-model";
+import { same } from "./causal";
+import { prepareTransfer,TransferAssembler } from "./packets";
+import type { Job } from "../domain";
+import type { FinancialDecisionRequest } from "./resolution-model";
+const origins=["11111111-1111-4111-8111-111111111111","22222222-2222-4222-8222-222222222222","33333333-3333-4333-8333-333333333333"];
+class Storage {rows=new Map<string,string>();getItem(k:string){return this.rows.get(k)??null;}setItem(k:string,v:string){this.rows.set(k,v);}}
+async function replica(n:number) {
+  const factory=new IDBFactory(),storage=new Storage(),d=createDemoData(new Date("2026-11-23T12:00:00Z"));d.jobs=[];d.payments=[];
+  storage.setItem(STORAGE_KEY,JSON.stringify({version:12,data:d}));
+  const name="owned-time-"+n,repo=new AtomicRepository(storage,factory,name);
+  await repo.initialize();await repo.enableSyncJournal(origins[n]);return{n,factory,storage,name,repo};
+}
+type Replica=Awaited<ReturnType<typeof replica>>;
+async function restart(r:Replica){await r.repo.close();r.repo=new AtomicRepository(r.storage,r.factory,r.name);await r.repo.initialize();}
+const data=async(r:Replica)=>(await r.repo.read()).data;
+const job=async(r:Replica)=>(await data(r)).jobs.find(j=>j.id==="visit")!;
+const log=async(r:Replica)=>(await r.repo.readSyncJournal())!.log;
+async function send(a:Replica,b:Replica,apply=true) {
+  if(Math.abs(a.n-b.n)===2)throw Error("A-C link forbidden");
+  const packet=await prepareTransfer((await a.repo.readSyncJournal())!,(await log(b)).known),parser=new TransferAssembler(packet.offer);
+  for(const p of [...packet.chunks].reverse())parser.accept(p);
+  await b.repo.receiveSyncOperations((await parser.finish()).operations);
+  const plan=await b.repo.planSyncOperations();if(apply&&plan.plan)await b.repo.applySyncPlan(plan.plan.id);return plan;
+}
+async function base() {
+  const a=await replica(0),b=await replica(1),c=await replica(2);
+  const j:Job={id:"visit",gardenId:"garden-1",title:"Synthetic timer",date:"2026-11-23",time:"09:00",status:"planned",
+    billing:"hourly",rate:100,fixedPrice:0,seconds:3600,materials:[],notes:"",activities:[],settlement:null};
+  await a.repo.command(s=>s.saveJob(j));await send(a,b);await send(b,c);return{a,b,c};
+}
+async function decision(r:Replica,seconds:number) {
+  await r.repo.planSyncOperations();
+  const cf=(await r.repo.readSyncReceiver())!.conflicts.find(c=>c.key==="visits/visit"&&c.status==="open")!;
+  const payments=new Map<string,string>();for(const v of cf.remote)for(const p of (v.value as any).payments)payments.set(p.id,v.operationId);
+  const request:FinancialDecisionRequest={id:crypto.randomUUID(),conflictId:cf.id,token:cf.token,rationale:"Synthetic measured-time review",
+    intent:{kind:"visit",basisOperationId:cf.remote.find(v=>(v.value as any).job.timeHistory?.some((e:any)=>e.kind==="stopped"))?.operationId??cf.remote[0].operationId,
+      labor:{kind:"source"},time:{kind:"seconds",seconds},payments:[...payments].map(([id,sourceOperationId])=>({id,sourceOperationId,action:"keep"}))}};
+  await r.repo.resolveFinancialSyncConflict(request);return request;
+}
+afterEach(()=>vi.restoreAllMocks());
+describe("owned local time closures in three independent persistent IndexedDB stores",()=>{
+  it.each([false,true])("STOP survives receipt/restart; pause before receipt=%s; a separate decision relays A-B-C",async paused=>{
+    const {a,b,c}=await base();await a.repo.command(s=>s.startTimer("visit"),()=>1000);
+    if(paused)await a.repo.command(s=>s.pauseTimer(),()=>4100);
+    await b.repo.command(s=>s.correctJobTime("visit",9000,3600),()=>2000);
+    const foreign=(await log(b)).operations.at(-1)!;await send(b,a);
+    const timer=(await data(a)).timer;await restart(a);expect((await data(a)).timer).toEqual(timer);
+    await a.repo.command(s=>s.stopTimer(),()=>7200);
+    const stopped=await data(a),proof=(await log(a)).operations.at(-1)!,branch=timeBranch(proof,same)!;
+    expect(stopped.timer).toBeNull();expect((await job(a)).seconds).toBe(paused?3603:3606);
+    expect(proof.resolution).toBe(false);expect(branch.action).toBe("stop");expect(proof.id).toBe((await job(a)).timeHistory!.at(-1)!.id);
+    expect(recordView(await log(a),"visits/visit").status).toBe("conflict");
+    expect((await log(a)).operations.find(o=>o.id===foreign.id)).toEqual(foreign);
+    expect((await a.repo.readSyncReceiver())!.receipts.find(r=>r.operation.id===foreign.id)?.appliedRevision).toBeNull();
+    await restart(a);expect(await data(a)).toEqual(stopped);
+    const count=(await log(a)).operations.length;await a.repo.command(s=>s.stopTimer(),()=>9000);
+    expect(await data(a)).toEqual(stopped);expect((await log(a)).operations).toHaveLength(count);
+    const request=await decision(a,8000),original=(await log(a)).operations.find(o=>o.id===request.id)!;
+    await send(a,b);await restart(b);await send(b,c);await restart(c);
+    for(const r of [a,b,c]) {
+      expect((await job(r)).seconds).toBe(8000);expect((await data(r)).timer).toBeNull();
+      expect((await log(r)).operations.find(o=>o.id===original.id)).toEqual(original);validateData(await data(r));
+    }
+    const before=await data(c);await send(a,b);await send(b,c);expect(await data(c)).toEqual(before);
+  },60000);
+  it("can PAUSE/RESUME/STOP after knowing the alternative, retaining exact seconds, events and full vectors",async()=>{
+    const {a,b,c}=await base();await a.repo.command(s=>s.startTimer("visit"),()=>1000);
+    await b.repo.command(s=>s.correctJobTime("visit",9000,3600));const foreign=(await log(b)).operations.at(-1)!;await send(b,a);
+    await a.repo.command(s=>s.pauseTimer(),()=>4100);await restart(a);
+    await a.repo.command(s=>s.resumeTimer(),()=>5100);await a.repo.command(s=>s.stopTimer(),()=>7200);
+    const before=await job(a),branches=(await log(a)).operations.filter(o=>timeBranch(o,same));
+    expect(before.seconds).toBe(3605);expect(before.timeHistory!.map(e=>e.kind)).toEqual(["started","paused","resumed","stopped"]);
+    expect(branches.map(o=>timeBranch(o,same)!.action)).toEqual(["pause","resume","stop"]);
+    for(const o of branches){expect(o.context[foreign.origin]).toBeGreaterThanOrEqual(foreign.sequence);expect(o.resolution).toBe(false);}
+    await decision(a,8000);await send(a,b);await send(b,c);
+    expect((await job(c)).seconds).toBe(8000);
+    for(const o of branches)expect((await log(c)).operations.find(p=>p.id===o.id)).toEqual(o);
+  },60000);
+  it("keeps a foreign OPEN blocked; a delayed real STOP supplies the other closed audit",async()=>{
+    const {a,b,c}=await base();await a.repo.command(s=>s.startTimer("visit"),()=>1000);
+    await b.repo.command(s=>s.startTimer("visit"),()=>2000);await send(b,a);
+    await a.repo.command(s=>s.stopTimer(),()=>7000);
+    const before=await data(a);await expect(decision(a,8000)).rejects.toThrow(/OPEN_TIME|SCOPE/);expect(await data(a)).toEqual(before);
+    await b.repo.command(s=>s.stopTimer(),()=>9000);const foreign=(await log(b)).operations.at(-1)!;await send(b,a);
+    const cf=recordView(await log(a),"visits/visit");expect(cf.status).toBe("conflict");
+    expect((cf.conflicts[0].base as any).job.timeHistory??[]).toEqual([]); // Receipt vectors are not the common record ancestry.
+    const request=await decision(a,6000);await send(a,b);await send(b,c);
+    expect((await job(c)).seconds).toBe(6000);expect((await log(c)).operations.find(o=>o.id===foreign.id)).toEqual(foreign);
+    expect((await log(c)).operations.some(o=>o.id===request.id)).toBe(true);
+  },60000);
+  it.each(["quota","abort"] as const)("rolls back Timer, Data and branch proof on %s and safely retries a lost reply",async failure=>{
+    const {a,b}=await base();await a.repo.command(s=>s.startTimer("visit"),()=>1000);
+    await b.repo.command(s=>s.correctJobTime("visit",9000,3600));await send(b,a);
+    const before=await a.repo.read(),journal=await a.repo.readSyncJournal(),receiver=await a.repo.readSyncReceiver();
+    const original=IDBObjectStore.prototype.put,spy=vi.spyOn(IDBObjectStore.prototype,"put").mockImplementation(function(this:IDBObjectStore,...args:Parameters<IDBObjectStore["put"]>){
+      if(this.name==="sync"&&args[1]===JOURNAL_KEY)throw new DOMException("Synthetic failure",failure==="quota"?"QuotaExceededError":"AbortError");
+      return original.apply(this,args);
+    });
+    await expect(a.repo.command(s=>s.stopTimer(),()=>7000)).rejects.toThrow();spy.mockRestore();
+    expect(await a.repo.read()).toEqual(before);expect(await a.repo.readSyncJournal()).toEqual(journal);
+    expect(await a.repo.readSyncReceiver()).toEqual(receiver);await restart(a);
+    await a.repo.command(s=>s.controlVisitTimer("visit","stop",before.data.timer,before.data.jobs[0].timeHistory!.at(-1)!.id),()=>7000);
+    const committed=await data(a),wire=canonical(await log(a));await restart(a);
+    await expect(a.repo.command(s=>s.controlVisitTimer("visit","stop",before.data.timer,before.data.jobs[0].timeHistory!.at(-1)!.id),()=>8000)).rejects.toThrow();
+    expect(await data(a)).toEqual(committed);expect(canonical(await log(a))).toBe(wire);
+    expect((await log(a)).operations.filter(o=>timeBranch(o,same)?.action==="stop")).toHaveLength(1);
+  },30000);
+});

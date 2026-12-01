@@ -1,6 +1,6 @@
 /** Technical audit v1. Never part of business Data v12 or its JSON/ZIP.
  * This module proves a proposal's sources; it does not authorize a Data write. */
-import { canonical, covers, dotId, recordView, same, validateOperation } from "./causal";
+import { canonical, covers, dotId, recordView, recordBase, recordMutations, same, validateOperation } from "./causal";
 import type { Json, Operation, ReplicaLog, Vector } from "./model";
 import { SyncError } from "./model";
 
@@ -134,16 +134,11 @@ export function financialSources(log: ReplicaLog, key: string, at: Vector = log.
   const view = recordView(log,key,at);
   if (view.status !== "conflict") throw new SyncError("PRECONDITION", "Konflikt został już zmieniony lub rozstrzygnięty.");
   const heads = view.heads.map(h => log.operations.find(o => dotId(o) === dotId(h))!);
-  const context: Vector = {};
-  for (const [origin,n] of Object.entries(heads[0].context)) {
-    const shared = Math.min(n,...heads.slice(1).map(o => o.context[origin] ?? 0));
-    if (shared) context[origin] = shared;
-  }
-  const base = recordView(log,key,context);
+  const base = recordBase(log,key,heads);
   return {
     token: canonical(view.heads),
     sources: heads.map(o => {
-      const c = o.changes.find(c => c.key === key)!;
+      const c = recordMutations(o).find(c => c.key === key)!;
       return {operationId:o.id,origin:o.origin,sequence:o.sequence,context:structuredClone(o.context),
         before:structuredClone(c.before),after:structuredClone(c.after)};
     }),

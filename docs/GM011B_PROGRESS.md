@@ -611,3 +611,15 @@ dodatkowa asercja sprawdza jej dokładną zgodność. C otrzymuje historię od B
 Nie zmieniono ORIGIN, wektorów ani asercji idempotencji. Wynik wymaga CI nowego HEAD.
 Środowisko Cloud jest niedostępne/offline; prace prowadzone przez GitHub i Actions.
 Kolejny krok: atomowe captureJournal oraz receiver i decyzja po zamknięciu.
+
+
+### Lokalny zapis PAUSE/RESUME/STOP — integracja
+
+Dodano atomowe captureJournal dla rzeczywistej własnej gałęzi czasu: jeden
+oryginalny UUID zdarzenia, before/after i dowód naliczania. Nie rozdziela poleceń
+wielorekordowych. Odbiorca waliduje dowód i stosuje go wyłącznie przez istniejący
+plan/commit, bez wykonywania Timer. Konflikt zachowuje obcą alternatywę i wymaga
+osobnej decyzji. Wspólna baza jest wyznaczana po przodkach wersji rekordu, nie przez
+samą część wspólną wektorów odebranych wiadomości. Dodano testy trzech osobnych
+trwałych IDB (bieg, pauza, wznowienie, restart, opóźniony obcy STOP, quota/abort,
+podwójny STOP i osobna decyzja A→B→C). Ten checkpoint wymaga CI; Chromium następne.

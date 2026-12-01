@@ -142,3 +142,24 @@ Model nie używa LWW ani cofania known.
 Pierwszy checkpoint dodaje model i testy przyczynowości. Automatyczne tworzenie
 dowodu podczas komendy stopera i kontrolowane stosowanie odbiorcy są kolejnym
 krokiem; sam ten checkpoint jeszcze nie odblokowuje STOP aplikacji.
+
+
+## Integracja lokalnego pomiaru (kolejny checkpoint)
+
+captureJournal tworzy localTimeBranches tylko dla rzeczywistego, audytowanego
+własnego PAUSE/RESUME/STOP przy konflikcie (albo kontynuacji takiej gałęzi).
+Pełny Timer jest jedynie dowodem zakończonego przejścia, nigdy poleceniem na
+odbiorcy. Naliczenie sprawdzane jest dokładnie według istniejącego silnika.
+UUID operacji jest UUID prawdziwego zdarzenia, nie dodatkowym START/STOP.
+Data oraz journal zapisują się w tej samej transakcji; odpowiedź po oncomplete.
+
+Wspólna baza konfliktu korzysta z przecięcia przodków wersji visits. Wektor
+wiadomości STOP nadal obejmuje wszystkie known, lecz nie oznacza zastąpienia
+obcego pomiaru. Przekazywane operacje i ich konteksty nie są przepisywane.
+Odbiorca nie uznaje samego odebrania za applied.
+
+Osobna decyzja po zamknięciu może wybrać gałąź lub nową korektę. Różnica
+planned/in-progress jest dopuszczona wyłącznie przy udowodnionej gałęzi STOP i
+oryginalnym START; wybór bazowej historii określa ten status. Nie kończy wizyty
+i nie zmienia zatwierdzonego rozliczenia. Obcy otwarty pomiar musi najpierw
+dostarczyć własne zakończenie. Sam STOP nigdy nie rozwiązuje konfliktu.
