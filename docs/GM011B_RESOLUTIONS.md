@@ -244,3 +244,9 @@ rekordy podstawowe. Niepodzielne grupy z usunięciem, zmianą właściciela lub 
 nieobsługiwanym rekordem finansowym albo zależnościami raportowymi pozostają
 zablokowane. Odrębne korzenie wymagają onboardingu. Równoległe decyzje grupowe
 nie zastępują się automatycznie.
+
+Stan równoległych decyzji grupowych pozostaje trwałym konfliktem. Każda strona
+zachowuje własną zatwierdzoną materializację i oba dowody. Trzecia replika
+nie stosuje żadnej niezatwierdzonej wersji jako zwycięzcy. Następny adapter
+musi umieć zweryfikować oba dowody i rozstrzygnąć ich pełne zbiory rekordów;
+istniejąca rekonstrukcja równoległych decyzji pojedynczego rekordu pozostaje.

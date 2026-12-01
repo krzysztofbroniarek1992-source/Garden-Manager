@@ -242,6 +242,54 @@ describe("owned local time closures in three independent persistent IndexedDB st
     await send(a, b); await send(b, c);
     expect(await c.repo.read()).toEqual(current);
   }, 60000);
+  it.each(["tampered", "parallel"] as const)("keeps %s group proofs from partially applying", async scenario => {
+    const { a, b, c } = await base();
+    const client = { id: "group-review-client", name: "Synthetic proof", phone: "", email: "", notes: "" };
+    await a.repo.command(s => { s.startTimer("visit"); s.saveClient(client, null); }, () => 1000);
+    await b.repo.command(s => s.correctJobTime("visit", 9000, 3600));
+    await send(b, a);
+    await a.repo.command(s => s.stopTimer(), () => 7000);
+    await send(a, b, false);
+    await send(b, c, false);
+    const branch = (await log(a)).operations.at(-1)!;
+    const review = async (target: Replica, seconds: number) => {
+      const plan = await target.repo.previewSyncGroupConflict("visits/visit");
+      const request: GroupDecisionRequest = {
+        id: crypto.randomUUID(), seed: plan.seed, token: plan.token, stateRevision: plan.stateRevision,
+        rationale: "Synthetic whole group decision",
+        members: [{ key: "clients/group-review-client", kind: "retain" },
+          { key: "visits/visit", kind: "financial", evidenceId: crypto.randomUUID(),
+            intent: { kind: "visit", basisOperationId: branch.id,
+              labor: { kind: "source" }, time: { kind: "seconds", seconds }, payments: [] } }],
+      };
+      return { request, receipt: await target.repo.resolveSyncGroupConflict(request) };
+    };
+    const left = await review(a, 6000);
+    const original = (await log(a)).operations.at(-1)!;
+    const before = await c.repo.read();
+    if (scenario === "tampered") {
+      const bad = structuredClone(original);
+      bad.changes = bad.changes.filter(change => change.key !== "clients/group-review-client");
+      const result = await c.repo.receiveSyncOperations([bad]);
+      expect(result.rejected).toHaveLength(1);
+      expect((await log(c)).operations.some(o => o.id === left.request.id)).toBe(false);
+      expect((await c.repo.readSyncReceiver())!.receipts.find(r => r.operation.id === left.request.id)?.stage).toBe("rejected");
+      expect(await c.repo.read()).toEqual(before);
+    } else {
+      const right = await review(b, 6500);
+      await send(a,b); await send(b,c);
+      const competing = (await c.repo.readSyncReceiver())!.receipts.filter(r => [left.request.id, right.request.id].includes(r.operation.id));
+      expect(competing).toHaveLength(2);
+      expect(competing.every(r => r.stage === "conflict" && r.appliedRevision === null)).toBe(true);
+      const current = await data(c);
+      expect(current.clients.some(v => v.id === client.id)).toBe(false);
+      expect((await job(c)).seconds).toBe(3600);
+      expect((await job(a)).seconds).toBe(6000);
+      expect((await job(b)).seconds).toBe(6500);
+      await restart(c);
+      expect(recordView(await log(c), "visits/visit").status).toBe("conflict");
+    }
+  }, 60000);
   it("stops an owned branch but refuses to invent common history for independent same-ID visits",async()=>{
     const a=await replica(0),b=await replica(1);
     const make=(title:string):Job=>({id:"visit",gardenId:"garden-1",title,date:"2026-11-23",time:"09:00",status:"planned",

@@ -707,3 +707,13 @@ Stary format pojedynczej decyzji finansowej odmawia zapisu przy wymaganej grupie
 już lokalnie. Odbiorca zachowuje blokadę starszego dowodu z taką luką.
 Testy A/B/C obejmują oryginalną grupę START + klient, trwały świadomy wynik,
 brak dyspozycji, oryginały, restart oraz ponowienie. Wyniki w kontrolach commitu.
+
+### 5c2c / C — trwałość i odmowy
+
+Do testu rzeczywistego Chromium dodano nakładające się grupy i dwa konflikty,
+kontrolę rewizji, brak dyspozycji, pełny rollback quota/abort, ponowienie
+potwierdzenia po restarcie i przekazanie do C. Test sprawdza osobne wpłaty o tej
+samej kwocie oraz zachowanie zatwierdzenia, wydanego raportu i JPEG.
+Dodatkowe przypadki trwałego odbiorcy sprawdzają odrzucenie dowodu z brakującym
+rekordem i bezpieczną blokadę dwóch równoległych decyzji grupowych. Ta blokada
+nie oznacza obsługi kolejnego świadomego rozstrzygnięcia tych dwóch całych grup.

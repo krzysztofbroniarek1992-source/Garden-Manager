@@ -267,3 +267,136 @@ test.describe("owned time branches in real Chromium IndexedDB, not native busine
   });
 
 });
+
+test.describe("whole group decisions in persistent Chromium databases", () => {
+  test.setTimeout(180000);
+
+  test("reconciles overlapping groups and two conflicts through A-B-C, with atomic rollback and immutable documents", async ({ page }) => {
+    await boot(page);
+    const prepared = await page.evaluate(async () => {
+      const rig = (window as any).__timeClosureRig;
+      const { A, B } = rig.rigs;
+      const issued = await rig.timeBase();
+      const photo = await rig.pixel("A");
+      const sha = await rig.hash((await A.assets.get(photo.assetId)).image);
+      const baseline = await rig.data("A");
+      const client = { id: "group-client", name: "Synthetic group", phone: "", email: "", notes: "" };
+      const existing = baseline.clients.find((c: any) => c.id === "client-1");
+      await A.repo.command((store: any) => {
+        store.startTimer("timer-visit");
+        store.saveClient(client, null);
+      }, () => 1000);
+      const original = (await A.repo.readSyncJournal()).log.operations.at(-1);
+      await A.repo.command((store: any) => {
+        store.saveClient({ ...client, notes: "Synthetic overlap" }, client);
+        store.saveClient({ ...existing, name: "Synthetic decision A" }, existing);
+      });
+      const overlap = (await A.repo.readSyncJournal()).log.operations.at(-1);
+      await B.repo.command((store: any) => store.saveClient({ ...existing, name: "Synthetic decision B" }, existing));
+      const pay = (id: string) => ({ id, jobId: "timer-visit", amountCents: 1000, receivedDate: "2026-11-23",
+        method: "cash", note: "Synthetic independent equal payment" });
+      await A.repo.command((store: any) => store.savePayment(pay("group-payment-a"), null));
+      await B.repo.command((store: any) => store.savePayment(pay("group-payment-b"), null));
+      await B.repo.command((store: any) => store.correctJobTime("timer-visit", 9000, 3600));
+      await rig.send("B", "A");
+      await rig.control("A", "stop", 7000);
+      const branch = (await A.repo.readSyncJournal()).log.operations.at(-1);
+      const preview = await A.repo.previewSyncGroupConflict("visits/timer-visit");
+      const visit = preview.records.find((r: any) => r.key === "visits/timer-visit");
+      const payments = new Map<string, string>();
+      for (const option of visit.alternatives) {
+        for (const payment of option.after.payments) payments.set(payment.id, option.operationId);
+      }
+      const request = {
+        id: crypto.randomUUID(), seed: preview.seed, token: preview.token, stateRevision: preview.stateRevision,
+        rationale: "Synthetic review of the complete overlapping groups",
+        members: [
+          { key: "clients/client-1", kind: "source", operationId: overlap.id },
+          { key: "clients/group-client", kind: "retain" },
+          { key: "visits/timer-visit", kind: "financial", evidenceId: crypto.randomUUID(),
+            intent: { kind: "visit", basisOperationId: branch.id, labor: { kind: "source" },
+              time: { kind: "seconds", seconds: 6500 },
+              payments: [...payments].map(([id, sourceOperationId]) => ({ id, sourceOperationId, action: "keep" })) } },
+        ],
+      };
+      const snapshot = await rig.state("A");
+      let stale = "", incomplete = "";
+      try { await A.repo.resolveSyncGroupConflict({ ...request, stateRevision: request.stateRevision - 1 }); }
+      catch (error) { stale = (error as Error).message; }
+      try { await A.repo.resolveSyncGroupConflict({ ...request, members: request.members.slice(1) }); }
+      catch (error) { incomplete = (error as Error).message; }
+      const unchanged = JSON.stringify(await rig.state("A")) === JSON.stringify(snapshot);
+      const receipt = await A.repo.resolveSyncGroupConflict(request);
+      const source = (await A.repo.readSyncJournal()).log.operations.at(-1);
+      await rig.close();
+      return { request, original, overlap, issued, photo, sha, baseline, source, receipt, incomplete, stale, unchanged,
+        conflictKeys: preview.records.filter((record: any) => record.view.status === "conflict").map((record: any) => record.key) };
+    });
+    expect(prepared.conflictKeys).toEqual(["clients/client-1", "visits/timer-visit"]);
+    expect(prepared.incomplete).toContain("GROUP_PROOF");
+    expect(prepared.stale).toContain("Plan grupy zmienił się");
+    expect(prepared.unchanged).toBe(true);
+    await boot(page);
+    const saved = await page.evaluate(async input => {
+      const rig = (window as any).__timeClosureRig;
+      const { A, B } = rig.rigs;
+      const retry = await A.repo.resolveSyncGroupConflict(input.request);
+      const planned = await rig.send("A", "B", false);
+      if (!planned.plan) throw Error("No complete review planned");
+      const initial = await rig.state("B");
+      const put = IDBObjectStore.prototype.put;
+      let error = "", aborted = "";
+      for (const failure of ["QuotaExceededError", "AbortError"]) {
+        try {
+          IDBObjectStore.prototype.put = function (value, key) {
+            if (this.name === "sync" && key === "receiver-v1") throw new DOMException("Synthetic " + failure, failure);
+            return put.call(this, value, key);
+          };
+          await B.repo.applySyncPlan(planned.plan.id);
+        } catch (e) {
+          if (failure === "QuotaExceededError") error = (e as Error).message;
+          else aborted = (e as Error).message;
+        } finally {
+          IDBObjectStore.prototype.put = put;
+        }
+      }
+      const unchanged = JSON.stringify(await rig.state("B")) === JSON.stringify(initial);
+      const committed = await B.repo.applySyncPlan(planned.plan.id);
+      const replay = await B.repo.applySyncPlan(planned.plan.id);
+      await rig.send("B", "C");
+      await rig.close();
+      return { retry, committed, replay, error, aborted, unchanged };
+    }, prepared);
+    expect(saved.retry).toEqual(prepared.receipt);
+    expect(saved.error).toContain("QuotaExceededError");
+    expect(saved.aborted).toContain("AbortError");
+    expect(saved.unchanged).toBe(true);
+    expect(saved.replay).toEqual(saved.committed);
+    await boot(page);
+    const received = await page.evaluate(async input => {
+      const rig = (window as any).__timeClosureRig;
+      await rig.send("A", "B"); await rig.send("B", "C");
+      const states = await Promise.all(["A", "B", "C"].map(label => rig.state(label)));
+      const sha = await rig.hash((await rig.rigs.A.assets.get(input.photo.assetId)).image);
+      await rig.close();
+      return { states, sha };
+    }, prepared);
+    expect(received.sha).toBe(prepared.sha);
+    for (const replica of received.states) {
+      expect(replica.state.data.timer).toBeNull();
+      expect(replica.state.data.jobs.find((j: any) => j.id === "timer-visit").seconds).toBe(6500);
+      expect(replica.state.data.clients.find((c: any) => c.id === "group-client").notes).toBe("Synthetic overlap");
+      expect(replica.state.data.clients.find((c: any) => c.id === "client-1").name).toBe("Synthetic decision A");
+      expect(replica.state.data.payments.filter((p: any) => p.id.startsWith("group-payment-"))
+        .map((p: any) => [p.id, p.amountCents]).sort()).toEqual([["group-payment-a", 1000], ["group-payment-b", 1000]]);
+      const protectedJob = replica.state.data.jobs.find((j: any) => j.id === "visit");
+      expect(protectedJob.settlement).toEqual(prepared.baseline.jobs.find((j: any) => j.id === "visit").settlement);
+      expect(protectedJob.reports).toEqual([prepared.issued.record]);
+      expect(replica.journal.log.operations.find((o: any) => o.id === prepared.original.id)).toEqual(prepared.original);
+      expect(replica.journal.log.operations.find((o: any) => o.id === prepared.overlap.id)).toEqual(prepared.overlap);
+      expect(replica.journal.log.operations.find((o: any) => o.id === prepared.source.id)).toEqual(prepared.source);
+    }
+    const originalReceipt = received.states[2].receiver.receipts.find((r: any) => r.operation.id === prepared.original.id);
+    expect(originalReceipt).toMatchObject({ stage: "resolved", appliedRevision: null, resolvedBy: prepared.source.id });
+  });
+});
