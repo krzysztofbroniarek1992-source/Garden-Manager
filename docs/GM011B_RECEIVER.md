@@ -129,3 +129,12 @@ Nigdy niezastosowane alternatywy mogą uzyskać resolved z resolvedBy, nie appli
 Dwie równoległe decyzje pozostają konfliktem do świadomego uzgodnienia z dowodem
 starszej spójnej bazy. Nieaktualne tokeny, brak rodzica, otwarty lokalny pomiar,
 nierozdzielna grupa i nieuzgodniony rachunek nadal bezpiecznie wstrzymują zapis.
+
+## Decyzja całej grupy
+
+Wstępna walidacja odbioru odtwarza zakres i sprawdza dowód. Podczas planowania
+odbiorca kontroluje zgodność materializacji, rodziców i całego wyniku. Nie
+potwierdza applied samej wiadomości. Wykrycie równoległej decyzji blokuje nową
+materializację. Dopiero commitReceived nadaje applied zatwierdzonej decyzji,
+a nieprzyjętym źródłowym operacjom całej grupy nadaje resolved. Obowiązuje
+dotychczasowe ponowienie tego samego planId oraz CAS rewizji i wiedzy.

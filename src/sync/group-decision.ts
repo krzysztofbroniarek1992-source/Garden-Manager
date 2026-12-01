@@ -1,0 +1,226 @@
+import type { Data } from "../domain";
+import { validateData } from "../data/repository";
+import { ApplyBlocked, applyBasic, basicKinds, eligibility, keyParts } from "./basic";
+import { canonical, covers, dotId, recordView, same } from "./causal";
+import { validateFinanceValue } from "./finance";
+import { groupBusinessWrites, groupDecisionKey, isGroupDecisionKey, planResolutionGroup } from "./group-plan";
+import { SyncError, syncLimits, type Json, type Mutation, type Operation, type ReplicaLog } from "./model";
+import { businessRecords } from "./records";
+import { coherentRecordBase, financialSources, validateFinancialIntent, type FinancialEvidence, type FinancialIntent } from "./resolution-model";
+import { applyFinancialEvidence, hasFinancialDecision, reconstructFinancialResult } from "./resolutions";
+import { validateSourceApprovalTransition, validateSourceHistoryTransition, type VisitUnit } from "./visits";
+
+type MemberIntent =
+  | { key: string; kind: "retain" }
+  | { key: string; kind: "source"; operationId: string }
+  | { key: string; kind: "financial"; evidenceId: string; intent: FinancialIntent };
+
+export interface GroupDecisionRequest {
+  id: string;
+  seed: string;
+  token: string;
+  stateRevision: number;
+  rationale: string;
+  members: MemberIntent[];
+}
+interface GroupEvidence {
+  version: 1;
+  id: string;
+  seed: string;
+  token: string;
+  rationale: string;
+  at: number;
+  members: MemberIntent[];
+  sources: string[];
+}
+
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const id = (v: unknown): v is string => typeof v === "string" && uuid.test(v);
+const text = (v: unknown, length: number): v is string => typeof v === "string" && !!v.trim() && v.length <= length;
+const integer = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0;
+const json = (v: unknown): Json => JSON.parse(JSON.stringify(v));
+const invalid = (message: string): never => { throw new SyncError("INVALID", "GROUP_PROOF: " + message); };
+const blocked = (message: string): never => { throw new ApplyBlocked("domain", "ATOMIC_GROUP: " + message); };
+function exact(v: unknown, keys: string[]): asserts v is Record<string, unknown> {
+  if (!v || typeof v !== "object" || Array.isArray(v) || !same(Object.keys(v).sort(), [...keys].sort()))
+    invalid("Nieprawidłowa struktura dowodu.");
+}
+function validateMembers(value: unknown): asserts value is MemberIntent[] {
+  if (!Array.isArray(value) || !value.length || value.length >= syncLimits.changes)
+    return invalid("Nieprawidłowa liczba członków grupy.");
+  const keys = new Set<string>();
+  const evidenceIds = new Set<string>();
+  for (const member of value) {
+    if (!member || !text(member.key, syncLimits.key) || keys.has(member.key))
+      invalid("Każdy rekord wymaga jednej jawnej dyspozycji.");
+    keys.add(member.key);
+    if (member.kind === "retain") exact(member, ["kind", "key"]);
+    else if (member.kind === "source") {
+      exact(member, ["kind", "key", "operationId"]);
+      if (!id(member.operationId)) invalid("Nieprawidłowe źródło.");
+    } else {
+      exact(member, ["kind", "key", "evidenceId", "intent"]);
+      if (member.kind !== "financial" || !id(member.evidenceId) || evidenceIds.has(member.evidenceId))
+        return invalid("Nieprawidłowa tożsamość dyspozycji finansowej.");
+      evidenceIds.add(member.evidenceId);
+      validateFinancialIntent(member.intent);
+    }
+  }
+}
+export function validateGroupRequest(value: unknown): asserts value is GroupDecisionRequest {
+  canonical(value);
+  exact(value, ["id", "seed", "token", "stateRevision", "rationale", "members"]);
+  if (!id(value.id) || !text(value.seed, syncLimits.key) || !text(value.token, 8192) ||
+    !integer(value.stateRevision) || !text(value.rationale, 2000)) invalid("Nieprawidłowe żądanie.");
+  validateMembers(value.members);
+}
+export function validateGroupEvidence(value: unknown): asserts value is GroupEvidence {
+  canonical(value);
+  exact(value, ["version", "id", "seed", "token", "rationale", "at", "members", "sources"]);
+  if (value.version !== 1 || !id(value.id) || !text(value.seed, syncLimits.key) || !text(value.token, 8192) ||
+    !integer(value.at) || !text(value.rationale, 2000) || !Array.isArray(value.sources) ||
+    value.sources.length > syncLimits.operations || !value.sources.every(id) ||
+    new Set(value.sources).size !== value.sources.length) invalid("Nieprawidłowy dowód grupy.");
+  validateMembers(value.members);
+}
+export const hasGroupDecision = (operation: Operation) => operation.changes.some(change => isGroupDecisionKey(change.key));
+export type GroupScope = ReturnType<typeof planResolutionGroup>;
+
+function scopeForEvidence(log: ReplicaLog, operation: Operation) {
+  const proofs = operation.changes.filter(change => isGroupDecisionKey(change.key));
+  const change = proofs[0];
+  if (!operation.resolution || proofs.length !== 1 || change.before !== null) return invalid("Brak jednego dowodu grupy.");
+  const evidence = change.after;
+  validateGroupEvidence(evidence);
+  if (evidence.id !== operation.id || change.key !== groupDecisionKey(operation.id))
+    invalid("Inna tożsamość operacji i dowodu.");
+  const scope = planResolutionGroup(log, evidence.seed, operation.context);
+  if (scope.token !== evidence.token || !same(scope.sources.map(source => source.id), evidence.sources))
+    invalid("Zmieniono zakres lub źródło grupy.");
+  if (!same(operation.changes.filter(change => change.key !== groupDecisionKey(operation.id)).map(change => change.key),
+    scope.records.map(record => record.key))) invalid("Nie można zastosować fragmentu grupy.");
+  return { evidence, scope };
+}
+
+function checkedSources(data: Data, scope: GroupScope) {
+  if (!scope.groups.length) blocked("Plan nie zawiera starszej wielorekordowej operacji.");
+  for (const operation of scope.sources) {
+    if (hasGroupDecision(operation)) blocked("Wcześniejsza decyzja całej grupy wymaga odrębnego uzgodnienia obu dowodów.");
+    if (hasFinancialDecision(operation)) continue;
+    for (const change of groupBusinessWrites(operation)) {
+      const kind = keyParts(change.key).kind;
+      if ((basicKinds as readonly string[]).includes(kind)) {
+        eligibility(data, [change]);
+        if (kind === "gardens" && change.before !== null && change.after !== null) {
+          const before = change.before as { clientId: Json; zones: Json };
+          const after = change.after as { clientId: Json; zones: Json };
+          if (!same(before.clientId, after.clientId) || !same(before.zones, after.zones))
+            blocked("Zmiana właściciela lub stref ogrodu wymaga osobnego uzgodnienia powiązań.");
+        }
+      } else if (kind === "visits" || kind === "expenses") {
+        validateFinanceValue(data, change.key, change.before);
+        validateFinanceValue(data, change.key, change.after);
+        if (kind === "visits" && change.after !== null) {
+          validateSourceApprovalTransition(change.before as unknown as VisitUnit | null, change.after as unknown as VisitUnit);
+          validateSourceHistoryTransition(change.before as unknown as VisitUnit | null, change.after as unknown as VisitUnit);
+        }
+      } else blocked("Typ " + kind + " wymaga odrębnego adaptera.");
+      if (change.after === null) blocked("Usunięcie w grupie wymaga osobnego uzgodnienia historii.");
+    }
+  }
+}
+
+function outcomes(data: Data, log: ReplicaLog, scope: GroupScope, proof: GroupEvidence) {
+  const keys = scope.records.map(v => v.key);
+  if (!same(proof.members.map(v => v.key), keys)) return invalid("Brak dyspozycji lub podano rekord spoza planu.");
+  checkedSources(data, scope);
+  const known = new Map(log.operations.map(operation => [dotId(operation), operation]));
+  const financial = new Map<string, FinancialEvidence>();
+  const changes = scope.records.map((record, index): Mutation => {
+    const member = proof.members[index];
+    const kind = keyParts(record.key).kind;
+    const conflict = record.view.status === "conflict";
+    const shared = record.view.heads.length > 1 ?
+      coherentRecordBase({ ...log, operations: log.operations.filter(o => covers(scope.context, o)) },
+        record.key, record.view.heads.map(head => known.get(dotId(head))!)) : null;
+    if (shared && shared.status !== "value")
+      blocked("Niezależne korzenie wymagają potwierdzenia tożsamości: " + record.key);
+    let result: Json;
+    if (kind === "visits" || kind === "expenses") {
+      if (member.kind !== "financial" || !conflict ||
+        (kind === "visits" ? "visit" : "expense") !== member.intent.kind)
+        return blocked("Każda zmiana finansów wymaga własnego zweryfikowanego konfliktu i jawnej intencji.");
+      const e: FinancialEvidence = {
+        version: 1, id: member.evidenceId, key: record.key,
+        ...financialSources(log, record.key, scope.context),
+        at: proof.at, rationale: proof.rationale, intent: member.intent, result: null,
+      };
+      e.result = reconstructFinancialResult(data, e, log);
+      financial.set(record.key, e);
+      result = e.result;
+    } else if ((basicKinds as readonly string[]).includes(kind)) {
+      if (member.kind === "retain" && record.view.status === "value") result = record.view.value;
+      else if (member.kind === "source" && conflict && shared?.status === "value") {
+        const source = record.alternatives.find(v => v.operationId === member.operationId);
+        if (!source || source.after === null) return blocked("Nie wybrano aktywnego źródła rekordu.");
+        result = source.after;
+      } else return blocked("Rekord podstawowy wymaga jawnego potwierdzenia wartości lub wyboru źródła.");
+    } else return blocked("Typ " + kind + " nie jest obsługiwany w grupie.");
+    return { key: record.key, before: conflict ? null : record.view.value, after: result };
+  });
+  return { changes, financial };
+}
+
+export function buildGroupChanges(data: Data, log: ReplicaLog, request: GroupDecisionRequest, scope: GroupScope, at: number) {
+  const proof: GroupEvidence = {
+    version: 1, id: request.id, seed: scope.seed, token: scope.token, rationale: request.rationale, at,
+    members: [...request.members].sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0),
+    sources: scope.sources.map(operation => operation.id),
+  };
+  const { changes } = outcomes(data, log, scope, proof);
+  return [...changes, { key: groupDecisionKey(request.id), before: null, after: json(proof) }];
+}
+export function verifyGroupDecision(data: Data, log: ReplicaLog, operation: Operation) {
+  const { evidence, scope } = scopeForEvidence(log, operation);
+  const { changes, financial } = outcomes(data, log, scope, evidence);
+  if (!same(changes, operation.changes.filter(c => !isGroupDecisionKey(c.key))))
+    invalid("Wynik nie odpowiada pełnej zweryfikowanej intencji grupy.");
+  return { evidence, scope, changes, financial };
+}
+
+/** A receiver may already have applied some source groups in earlier sessions.
+ * All remaining sources must fit exactly in the verified write set. */
+export function applyGroupDecision(data: Data, log: ReplicaLog, materialized: ReplicaLog, settled: Set<string>, operation: Operation) {
+  const { scope, changes, financial } = verifyGroupDecision(data, log, operation);
+  const allowed = new Set(changes.map(change => change.key));
+  const pending = log.operations.filter(source => covers(operation.context, source) && !settled.has(dotId(source)) &&
+    groupBusinessWrites(source).some(change => allowed.has(change.key)));
+  const evidenceIds = new Set(scope.sources.map(source => source.id));
+  for (const source of pending) {
+    if (!evidenceIds.has(source.id) || groupBusinessWrites(source).some(change => !allowed.has(change.key)))
+      blocked("Niezastosowany starszy poprzednik wymaga pełniejszego uzgodnienia.");
+  }
+  const current = businessRecords(data);
+  for (const record of scope.records) {
+    const view = recordView(materialized, record.key);
+    if (view.status === "conflict" || !same(view.value, current.get(record.key) ?? null))
+      blocked("Dane i zastosowana historia rekordu są niespójne: " + record.key);
+  }
+  for (const parent of scope.dependencies) {
+    const present = recordView(log, parent.key);
+    if (parent.view.status !== "value" || present.status !== "value" ||
+      !same(parent.view.value, present.value) || !same(present.value, current.get(parent.key) ?? null) ||
+      !same(recordView(materialized, parent.key).value, present.value))
+      throw new ApplyBlocked("dependency", "GROUP_PARENT: Brak zgodnego rodzica " + parent.key);
+  }
+  const basic = new Map(changes.filter(change => !financial.has(change.key)).map(change => [change.key, change.after]));
+  let next = basic.size ? applyBasic(data, basic) : data;
+  for (const e of financial.values()) next = applyFinancialEvidence(next, log, e);
+  validateData(next);
+  const actual = businessRecords(next);
+  for (const change of changes) if (!same(actual.get(change.key) ?? null, change.after))
+    blocked("Adapter nie zapisał całego wyniku grupy.");
+  for (const [key, value] of current) if (!allowed.has(key) && !same(actual.get(key) ?? null, value))
+    blocked("Grupa naruszyłaby rekord poza planem.");
+  return { data: next, pending };
+}

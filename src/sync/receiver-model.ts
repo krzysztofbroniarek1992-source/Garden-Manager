@@ -1,3 +1,4 @@
+import type { GroupDecisionRequest } from "./group-decision";
 import type { FinancialDecisionRequest } from "./resolution-model";
 import type { ReportCheck, ReportAvailability } from "./report-documents";
 import type { ReportCollision } from "./report-registry";
@@ -51,6 +52,7 @@ export interface ReceiverState {
   plan: SyncPlan | null;
   commits: CommitReceipt[];
   financialCommits?: {request:FinancialDecisionRequest;operationId:string;stateRevision:number}[];
+  groupCommits?: { request: GroupDecisionRequest; stateRevision: number }[];
   reportChecks?: ReportCheck[];
   reportAvailability?: ReportAvailability[];
   reportConflicts?: ReportCollision[];

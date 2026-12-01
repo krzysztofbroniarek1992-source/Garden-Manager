@@ -1,3 +1,5 @@
+import type { GroupDecisionRequest } from "../sync/group-decision";
+import { decideGroupConflict, previewGroupConflict } from "../sync/receiver";
 import type { FinancialDecisionRequest } from "../sync/resolution-model";
 import { prepareReportSeals, checkReportOperations, documentRegistry, sealKey } from "../sync/report-documents";
 import { appendLocal, canonical, dotId } from "../sync/causal";
@@ -500,6 +502,13 @@ export class AtomicRepository {
   async resolveSyncConflict(decision: ConflictDecision) {
     const copy = structuredClone(decision);
     return this.syncTransition(c => decideConflict(c,copy));
+  }
+  async previewSyncGroupConflict(seed: string) {
+    return this.syncTransition(c => previewGroupConflict(c, seed));
+  }
+  async resolveSyncGroupConflict(request: GroupDecisionRequest) {
+    const copy = structuredClone(request);
+    return this.syncTransition(c => decideGroupConflict(c, copy));
   }
   /** Explicit local API; absent from IPC/LAN. No generic financial JSON writes. */
   async resolveFinancialSyncConflict(decision: FinancialDecisionRequest) {

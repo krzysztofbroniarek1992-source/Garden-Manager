@@ -164,7 +164,10 @@ export function financialAncestors(log:ReplicaLog,o:Operation,settled:Set<string
   return pending;
 }
 export function applyFinancialDecision(data:Data,log:ReplicaLog,o:Operation):Data {
-  const e=verifyFinancialEvidence(log,o),result=reconstructFinancialResult(data,e,log);
+  return applyFinancialEvidence(data,log,verifyFinancialEvidence(log,o));
+}
+export function applyFinancialEvidence(data:Data,log:ReplicaLog,e:FinancialEvidence):Data {
+  const result=reconstructFinancialResult(data,e,log);
   if(!same(result,e.result))throw new SyncError("INVALID","Wynik decyzji nie wynika ze zweryfikowanej intencji.");
   const {id,kind}=keyParts(e.key);
   let next=structuredClone(data);

@@ -1,3 +1,5 @@
+import { applyGroupDecision, buildGroupChanges, hasGroupDecision, validateGroupEvidence, validateGroupRequest, verifyGroupDecision, type GroupDecisionRequest } from "./group-decision";
+import { groupBusinessWrites, groupDecisionKey, planResolutionGroup } from "./group-plan";
 import { timeBranch } from "./time-branch-model";
 import { applyTimeBranch } from "./time-branches";
 import { hasFinancialDecision, reconstructFinancialResult, applyFinancialDecision, financialAncestors } from "./resolutions";
@@ -106,6 +108,20 @@ export function validateReceiver(r: ReceiverState, j: JournalState) {
       throw new SyncError("INVALID","Decyzja nie odpowiada trwałemu żądaniu.");
     decisions.add(o.id);
   }
+  for (const commit of r.groupCommits ?? []) {
+    validateGroupRequest(commit.request);
+    const operation = j.log.operations.find(o => o.id === commit.request.id);
+    const evidence = operation?.changes.find(change => change.key === groupDecisionKey(commit.request.id))?.after;
+    validateGroupEvidence(evidence);
+    if (!operation || operation.origin !== j.log.installation || !j.appliedLocal.includes(dotId(operation)) ||
+      decisions.has(operation.id) || !Number.isSafeInteger(commit.stateRevision) ||
+      commit.stateRevision < 0 || commit.stateRevision > j.lastRevision ||
+      evidence.seed !== commit.request.seed || evidence.token !== commit.request.token ||
+      evidence.rationale !== commit.request.rationale || !same(evidence.members,
+        [...commit.request.members].sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0)))
+      throw new SyncError("INVALID", "Niespójne trwałe potwierdzenie decyzji grupy.");
+    decisions.add(operation.id);
+  }
   validateReportCollisions(j.log,r.reportConflicts??[],r.identityAlerts??[]);
   validateChecks(r.reportChecks??[],j.log.operations);
   validateAvailability(r.reportAvailability??[],j.log,r.reportChecks??[]);
@@ -164,6 +180,7 @@ export function receiveDurably(c: ReceiverContext, incoming: readonly unknown[])
         for (const change of o.changes) {
           validateIncomingValue(c.data,change.key,change.before); validateIncomingValue(c.data,change.key,change.after);
         }
+        if (hasGroupDecision(o)) validateGroupEvidence(o.changes.find(change => change.key === groupDecisionKey(o.id))?.after);
       } catch(e) {
         if (!(e instanceof SyncError)) throw e;
         row.stage="rejected"; row.reason=reason(e); rejected.push(key);
@@ -183,6 +200,10 @@ export function receiveDurably(c: ReceiverContext, incoming: readonly unknown[])
         row.stage="waiting-dependencies"; row.reason="Brak poprzedników przyczynowych."; continue;
       }
       try {
+        if (hasGroupDecision(o)) {
+          try { verifyGroupDecision(c.data, c.journal.log, o); }
+          catch (error) { if (!(error instanceof ApplyBlocked)) throw error; }
+        }
         if(hasFinancialDecision(o)) {
           const e=verifyFinancialEvidence(c.journal.log,o);
           try {
@@ -274,6 +295,12 @@ function checkParents(c:ReceiverContext,o:Operation,ids:Set<string>,data:Data=c.
 }
 function resolutionAncestors(c: ReceiverContext, o: Operation, ids: Set<string>) {
   const ancestors=pendingAncestors(c,o,ids), keys=new Set(o.changes.map(x=>x.key));
+  for (const key of keys) {
+    if (recordView(c.journal.log, key, o.context).status !== "conflict") continue;
+    const scope = planResolutionGroup(c.journal.log, key, o.context);
+    if (scope.groups.length && scope.records.some(record => !keys.has(record.key)))
+      throw new ApplyBlocked("domain", "ATOMIC_GROUP: Rozstrzygnięcie nie obejmuje wszystkich członków grupy.");
+  }
   for (const p of ancestors) {
     if (p.changes.some(x=>!keys.has(x.key)))
       throw new ApplyBlocked("dependency","Rozstrzygnięcie wymaga całej wcześniejszej operacji atomowej.");
@@ -308,6 +335,35 @@ function simulate(c: ReceiverContext) {
         if(operationHasReportCollision(o,c.receiver.reportConflicts??[])) {
           row.stage="conflict";row.reason="REPORT_COLLISION: Tożsamość lub numer dokumentu wymaga świadomego uzgodnienia; zachowano oryginały.";continue;
         }
+        if (hasGroupDecision(o)) {
+          const keys = new Set(groupBusinessWrites(o).map(change => change.key));
+          const competing = c.journal.log.operations.some(other => other.id !== o.id && hasGroupDecision(other) &&
+            !covers(o.context, other) && !covers(other.context, o) &&
+            groupBusinessWrites(other).some(change => keys.has(change.key)));
+          if (competing || [...keys].some(key => recordView(c.journal.log, key).status === "conflict") ||
+            c.journal.log.operations.some(other => other.resolution && !ids.has(dotId(other)) &&
+              covers(other.context, o) && other.changes.some(change => keys.has(change.key)))) {
+            row.stage = "conflict";
+            row.reason = "ATOMIC_GROUP: Alternatywna decyzja grupy wymaga jawnego uzgodnienia.";
+            continue;
+          }
+          const result = applyGroupDecision(data, c.journal.log, log, ids, o);
+          if (result.pending.some(source => operationHasReportCollision(source, c.receiver.reportConflicts ?? [])))
+            throw new ApplyBlocked("domain", "ATOMIC_GROUP: Konflikt wydanego dokumentu w historii grupy.");
+          data = result.data;
+          log.operations.push(o);
+          ids.add(id);
+          actions.push(id);
+          row.stage = "planned";
+          row.reason = "";
+          for (const source of result.pending) {
+            const key = dotId(source);
+            ids.add(key);
+            resolved.set(key, o.id);
+          }
+          progress = true;
+          continue;
+        }
         const branch=timeBranch(o,same);
         if(branch) {
           if(recordView(c.journal.log,branch.key).status==="conflict"||
@@ -334,6 +390,7 @@ function simulate(c: ReceiverContext) {
             row.stage="conflict";row.reason="Oczekuje na nowszą świadomą decyzję; nie zastosowano alternatywy.";continue;
           }
           const ancestors=financialAncestors(c.journal.log,o,ids,data);
+          requireSingleFinancialScope(c.journal.log, evidence.key, o.context);
           checkParents(c,o,ids,data);
           const before=businessRecords(data).get(evidence.key)??null,current=recordView(log,evidence.key);
           if(current.status==="conflict"||!same(current.value,before))
@@ -389,7 +446,7 @@ function simulate(c: ReceiverContext) {
         progress=true;
       } catch(e) {
         if (e instanceof ApplyBlocked) { row.stage=e.code==="dependency"?"waiting-records":"blocked"; row.reason=reason(e); }
-        else if(e instanceof SyncError&&hasFinancialDecision(o)&&["INVALID","PRECONDITION"].includes(e.code)) {
+        else if(e instanceof SyncError&&(hasFinancialDecision(o)||hasGroupDecision(o))&&["INVALID","PRECONDITION"].includes(e.code)) {
           row.stage="blocked";row.reason="FINANCIAL_PROOF_REVIEW: "+reason(e);
         } else throw e;
       }
@@ -505,6 +562,59 @@ export function decideConflict(c: ReceiverContext, decision:ConflictDecision) {
 
 /** Local conscious action only. A retry with the same UUID and exact request
  * returns its durable original result. A stale token never creates a new op. */
+function requireSingleFinancialScope(log: ReplicaLog, key: string, context = log.known) {
+  const scope = planResolutionGroup(log, key, context);
+  if (scope.groups.length)
+    throw new ApplyBlocked("domain", "ATOMIC_GROUP: Ta decyzja wymaga jawnego uzgodnienia całej grupy.");
+}
+
+export function previewGroupConflict(c: ReceiverContext, seed: string) {
+  requireActive(c);
+  const scope = planResolutionGroup(c.journal.log, seed);
+  const current = businessRecords(c.data);
+  return {
+    ...scope,
+    stateRevision: c.revision,
+    records: scope.records.map(record => ({ ...record, local: structuredClone(current.get(record.key) ?? null) })),
+  };
+}
+
+export function decideGroupConflict(c: ReceiverContext, request: GroupDecisionRequest) {
+  requireActive(c);
+  validateGroupRequest(request);
+  const old = c.receiver.groupCommits?.find(commit => commit.request.id === request.id);
+  if (old) {
+    if (!same(old.request, request)) throw new SyncError("EQUIVOCATION", "UUID decyzji grupy ma inną treść.");
+    return { operationId: request.id, stateRevision: old.stateRevision };
+  }
+  const scope = planResolutionGroup(c.journal.log, request.seed);
+  if (scope.token !== request.token || c.revision !== request.stateRevision)
+    fail("Plan grupy zmienił się. Sprawdź aktualne warianty.");
+  const changes = buildGroupChanges(c.data, c.journal.log, request, scope, Date.now());
+  const appended = appendLocal(c.journal.log, changes, { id: request.id, resolution: true });
+  const operation = appended.operation!;
+  const ids = applied(c);
+  const result = applyGroupDecision(c.data, c.journal.log, materialized(c, ids), ids, operation);
+  if ([...scope.sources, operation].some(source => operationHasReportCollision(source, c.receiver.reportConflicts ?? [])))
+    throw new ApplyBlocked("domain", "ATOMIC_GROUP: Wydany dokument wymaga osobnego uzgodnienia.");
+  c.data = result.data;
+  c.revision++;
+  c.journal.log = appended.log;
+  c.journal.lastRevision = c.revision;
+  c.journal.appliedLocal.push(dotId(operation));
+  for (const source of result.pending) {
+    const row = c.receiver.receipts.find(receipt => receipt.operation.id === source.id)!;
+    row.stage = "resolved";
+    row.resolvedBy = operation.id;
+    row.reason = "Uzgodniono całą grupę. Zachowano oryginalną operację.";
+  }
+  closeConflicts(c, operation);
+  (c.receiver.groupCommits ??= []).push({ request: structuredClone(request), stateRevision: c.revision });
+  touch(c.receiver);
+  validateReceiver(c.receiver, c.journal);
+  return { operationId: operation.id, stateRevision: c.revision };
+}
+
 export function decideFinancialConflict(c:ReceiverContext,request:FinancialDecisionRequest) {
   requireActive(c);validateReceiver(c.receiver,c.journal);validateDecisionRequest(request);
   const old=c.receiver.financialCommits?.find(v=>v.operationId===request.id);
@@ -517,6 +627,7 @@ export function decideFinancialConflict(c:ReceiverContext,request:FinancialDecis
     fail("Konflikt zmienił się. Odczytaj aktualne warianty.");
   if((conflict.kind==="visits"?"visit":conflict.kind==="expenses"?"expense":"unsupported")!==request.intent.kind)
     throw new ApplyBlocked("unsupported","Ten typ finansów wymaga osobnego onboardingu lub adaptera.");
+  requireSingleFinancialScope(c.journal.log, conflict.key);
   const proof=financialSources(c.journal.log,conflict.key);
   const evidence:FinancialEvidence={version:1,id:request.id,key:conflict.key,...proof,
     intent:structuredClone(request.intent),rationale:request.rationale,at:Date.now(),result:null};

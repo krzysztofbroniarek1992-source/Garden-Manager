@@ -4,12 +4,16 @@ import { AtomicRepository } from "../data/atomic";
 import { createDemoData } from "../data/demo";
 import { STORAGE_KEY,validateData } from "../data/repository";
 import { JOURNAL_KEY } from "./journal";
-import { recordView,canonical } from "./causal";
+import { appendLocal, recordView,canonical } from "./causal";
 import { timeBranch } from "./time-branch-model";
 import { same } from "./causal";
 import { prepareTransfer,TransferAssembler } from "./packets";
 import type { Job } from "../domain";
-import type { FinancialDecisionRequest } from "./resolution-model";
+import { decisionKey, financialSources, type FinancialDecisionRequest, type FinancialEvidence } from "./resolution-model";
+import { reconstructFinancialResult } from "./resolutions";
+import { businessRecords } from "./records";
+import type { GroupDecisionRequest } from "./group-decision";
+import type { Json } from "./model";
 const origins=["11111111-1111-4111-8111-111111111111","22222222-2222-4222-8222-222222222222","33333333-3333-4333-8333-333333333333"];
 class Storage {rows=new Map<string,string>();getItem(k:string){return this.rows.get(k)??null;}setItem(k:string,v:string){this.rows.set(k,v);}}
 async function replica(n:number) {
@@ -164,13 +168,80 @@ describe("owned local time closures in three independent persistent IndexedDB st
     const source=(await log(a)).operations.at(-1)!;
     await b.repo.command(s=>s.correctJobTime("visit",9000,3600));await send(b,a);
     await a.repo.command(s=>s.stopTimer(),()=>7000);expect((await data(a)).timer).toBeNull();
-    const d=await decision(a,6000);await send(a,b);
+    const before = await a.repo.read();
+    await expect(decision(a,6000)).rejects.toThrow("ATOMIC_GROUP");
+    expect(await a.repo.read()).toEqual(before);
+    // Construct the exact legacy single-record envelope to preserve the
+    // regression for peers that already wrote this incomplete decision.
+    const history = await log(a);
+    const proof = financialSources(history, "visits/visit");
+    const e: FinancialEvidence = {
+      version: 1, id: crypto.randomUUID(), key: "visits/visit", ...proof,
+      rationale: "Synthetic legacy decision", at: 8000, result: null,
+      intent: { kind: "visit", basisOperationId: proof.sources.find(v => (v.after as any).job.seconds === 3606)!.operationId,
+        labor: { kind: "source" }, time: { kind: "seconds", seconds: 6000 }, payments: [] },
+    };
+    e.result = reconstructFinancialResult(before.data, e, history);
+    const legacy = appendLocal(history, [
+      { key: e.key, before: businessRecords(before.data).get(e.key)!, after: e.result },
+      { key: decisionKey(e.id), before: null, after: JSON.parse(JSON.stringify(e)) as Json },
+    ], { id: e.id, resolution: true }).operation!;
+    await send(a,b,false);
+    await b.repo.receiveSyncOperations([legacy]);
+    const plan = await b.repo.planSyncOperations();
+    if (plan.plan) await b.repo.applySyncPlan(plan.plan.id);
     expect((await log(b)).operations.find(o=>o.id===source.id)).toEqual(source);
     expect((await data(b)).clients.some(c=>c.id==="atomic-owned-client")).toBe(false);
     expect((await job(b)).seconds).toBe(9000);
-    const receipt=(await b.repo.readSyncReceiver())!.receipts.find(r=>r.operation.id===d.id)!;
+    const receipt=(await b.repo.readSyncReceiver())!.receipts.find(r=>r.operation.id===legacy.id)!;
     expect(receipt.stage).toBe("blocked");expect(receipt.reason).toContain("ATOMIC_GROUP");expect(receipt.appliedRevision).toBeNull();
   },30000);
+  it("reconciles an older START + client group as one auditable A→B→C decision", async () => {
+    const { a, b, c } = await base();
+    const client = { id: "group-client", name: "Synthetic", phone: "", email: "", notes: "" };
+    await a.repo.command(s => { s.startTimer("visit"); s.saveClient(client, null); }, () => 1000);
+    const original = (await log(a)).operations.at(-1)!;
+    await b.repo.command(s => s.correctJobTime("visit", 9000, 3600));
+    await send(b, a);
+    await a.repo.command(s => s.stopTimer(), () => 7000);
+    const plan = await a.repo.previewSyncGroupConflict("visits/visit");
+    expect(plan.records.map(record => record.key)).toEqual(["clients/group-client", "visits/visit"]);
+    expect(plan.groups).toEqual([original]);
+    const branch = (await log(a)).operations.at(-1)!;
+    const request: GroupDecisionRequest = {
+      id: crypto.randomUUID(), seed: plan.seed, token: plan.token, stateRevision: plan.stateRevision,
+      rationale: "Synthetic complete group review",
+      members: [
+        { key: "clients/group-client", kind: "retain" },
+        { key: "visits/visit", kind: "financial", evidenceId: crypto.randomUUID(),
+          intent: { kind: "visit", basisOperationId: branch.id,
+            labor: { kind: "source" }, time: { kind: "seconds", seconds: 6000 }, payments: [] } },
+      ],
+    };
+    const previous = await a.repo.read(), journal = await a.repo.readSyncJournal();
+    await expect(a.repo.resolveSyncGroupConflict({ ...request, members: request.members.slice(1) })).rejects.toThrow("GROUP_PROOF");
+    expect(await a.repo.read()).toEqual(previous);
+    expect(await a.repo.readSyncJournal()).toEqual(journal);
+    const receipt = await a.repo.resolveSyncGroupConflict(request);
+    await restart(a);
+    expect(await a.repo.resolveSyncGroupConflict(request)).toEqual(receipt);
+    await send(a, b); await restart(b); await send(b, c); await restart(c);
+    for (const replica of [a, b, c]) {
+      const current = await data(replica);
+      expect(current.clients.filter(v => v.id === client.id)).toEqual([client]);
+      expect((await job(replica)).seconds).toBe(6000);
+      expect(current.timer).toBeNull();
+      expect((await log(replica)).operations.find(o => o.id === original.id)).toEqual(original);
+      expect((await log(replica)).operations.find(o => o.id === request.id)).toEqual((await log(a)).operations.at(-1));
+    }
+    const originalOnC = (await c.repo.readSyncReceiver())!.receipts.find(r => r.operation.id === original.id)!;
+    expect(originalOnC.stage).toBe("resolved");
+    expect(originalOnC.appliedRevision).toBeNull();
+    expect(originalOnC.resolvedBy).toBe(request.id);
+    const current = await c.repo.read();
+    await send(a, b); await send(b, c);
+    expect(await c.repo.read()).toEqual(current);
+  }, 60000);
   it("stops an owned branch but refuses to invent common history for independent same-ID visits",async()=>{
     const a=await replica(0),b=await replica(1);
     const make=(title:string):Job=>({id:"visit",gardenId:"garden-1",title,date:"2026-11-23",time:"09:00",status:"planned",

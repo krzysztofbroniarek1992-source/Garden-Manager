@@ -697,3 +697,13 @@ się operacjach oraz zależnościach. Zwraca oryginalne operacje, alternatywy,
 stan rodziców i klucze wymagające intencji. Nie zależy od lokalnych receipts.
 Model nie zapisuje Data. Punkt B doda kontrolowaną decyzję oraz wspólną
 transakcję, a także lokalną odmowę decyzji ograniczonej do jednego rekordu.
+
+### 5c2c / B — atomowa decyzja na podstawie planu
+
+AtomicRepository udostępnia previewSyncGroupConflict oraz resolveSyncGroupConflict.
+API wymaga bieżącego tokenu i rewizji, uzasadnienia oraz dyspozycji każdego członka.
+Odtworzenie wartości po stronie odbiorcy korzysta wyłącznie ze źródeł i intencji.
+Stary format pojedynczej decyzji finansowej odmawia zapisu przy wymaganej grupie
+już lokalnie. Odbiorca zachowuje blokadę starszego dowodu z taką luką.
+Testy A/B/C obejmują oryginalną grupę START + klient, trwały świadomy wynik,
+brak dyspozycji, oryginały, restart oraz ponowienie. Wyniki w kontrolach commitu.

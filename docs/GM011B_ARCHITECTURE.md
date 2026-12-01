@@ -215,3 +215,13 @@ Rekonstrukcja ma limit głębokości 64 i bezpieczną odmowę, bez kasowania aud
 Starsze niepodzielne grupy z innymi rekordami, niezależne korzenie oraz
 nieuzgodnione konta CSV nadal wymagają onboardingu. Zwykły ZIP v12 nie zawiera
 tego pełnego audytu. Granice i testy: GM011B_RESOLUTIONS.md i GM011B_PROGRESS.md.
+
+## Atomowe decyzje dla starszych grup
+
+group-plan.ts odtwarza zakres decyzji w jej kontekście przyczynowym. Stabilna
+wspólna baza ogranicza zakres, a pełne operacje i referencje domykają go przechodnio.
+Zgodne migawki niezależnego rodzica są warunkiem odczytu, bez nadawania wspólnego
+pochodzenia. groupDecisions przechowuje wyłącznie techniczny dowód i ograniczone
+intencje. group-decision.ts ponownie oblicza zapis z oryginalnych źródeł.
+Jedna transakcja IndexedDB zachowuje Data v12, journal, receiver, checkpointy
+i lokalne potwierdzenie. Techniczny schemat v2 pozostaje bez migracji.

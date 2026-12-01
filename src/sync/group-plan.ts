@@ -88,7 +88,12 @@ export function planResolutionGroup(log: ReplicaLog, seed: string, at: Vector = 
     const related = references.get(key) ?? new Set<string>();
     related.add(parent);
     references.set(key, related);
-    if (writes.get(parent)?.some(source => !covers(cut, source.operation))) targets.add(parent);
+    const before = recordView(log, parent, cut);
+    const current = recordView(log, parent, at);
+    // Identical independent parent snapshots are only read dependencies.
+    // Do not turn their equality into a write joining independent roots.
+    if (current.status === "conflict" || current.status !== before.status ||
+      canonical(current.value) !== canonical(before.value)) targets.add(parent);
     else prerequisites.add(parent);
   };
   // Follow stable dependencies as well as writable members. A stable parent

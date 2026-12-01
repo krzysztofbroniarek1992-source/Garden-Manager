@@ -227,3 +227,20 @@ uzgodnienia i stabilnych rodziców, których stan należy sprawdzić. Token wią
 plan z kluczem konfliktu oraz pełnym wektorem. Odbiorca może odtworzyć ten plan
 w kontekście decyzji mimo innej kolejności dostarczenia. Niezależne korzenie
 pozostają widoczne jako brak udowodnionej bazy.
+
+### Decyzja całej grupy
+
+previewSyncGroupConflict pokazuje bieżącą materializację, źródła, skutki wyboru
+i zakres. resolveSyncGroupConflict wymaga jego tokenu i rewizji wraz z UUID
+żądania i uzasadnieniem. Każdy członek wymaga osobnej dyspozycji: potwierdzenia
+spójnej wartości, wskazania konkretnego wariantu podstawowego ze wspólną bazą
+albo ograniczonej intencji finansowej. Odbiorca odtwarza wszystkie wyniki i
+weryfikuje pełną listę operacji. Po powodzeniu Data, dziennik, receiver,
+groupCommits, checkpoint i receipts są zapisywane jedną transakcją. Nieuznane
+oryginalne operacje grupy otrzymują resolved tylko po zatwierdzeniu całości.
+
+Pierwszy adapter dopuszcza udowodnione konflikty czasu i rozliczeń oraz bezpieczne
+rekordy podstawowe. Niepodzielne grupy z usunięciem, zmianą właściciela lub stref,
+nieobsługiwanym rekordem finansowym albo zależnościami raportowymi pozostają
+zablokowane. Odrębne korzenie wymagają onboardingu. Równoległe decyzje grupowe
+nie zastępują się automatycznie.
