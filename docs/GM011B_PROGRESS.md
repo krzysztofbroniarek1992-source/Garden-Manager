@@ -633,3 +633,15 @@ utracona odpowiedź i podwójny STOP, obcy otwarty pomiar i opóźniony źródł
 Test porównuje istniejące zatwierdzenie, płatności, wydany PDF/snapshot i SHA JPEG
 oraz odczyt pełnego ZIP v12. Brak biznesowego natywnego LAN lub GUI.
 Wyniki wymagają CI końcowego commitu; stare zielone kontrole nie są jego dowodem.
+
+
+### Pozostałe granice 5c2c — równoległe decyzje i całe grupy
+
+Dodano odtworzenie i kontrolę wcześniejszych decyzji przy nowej jawnej decyzji.
+Starszy spójny wspólny przodek musi być udowodniony grafem wersji, nie datą lub
+podobną nazwą. Nowsza decyzja blokuje przejściowe zastosowanie wcześniejszej
+alternatywy; nieprzyjęte warianty pozostają resolved z pełnym audytem.
+Testy A/B/C obejmują dwie równoległe decyzje i kolejną świadomą decyzję,
+nierozdzielną dawną grupę (blocked, zero częściowego klienta) oraz niezależne
+same-ID wizyty (STOP trwały, rozstrzygnięcie ANCESTRY odmówione).
+Nie ukończono onboardingu grup i nieuzgodnionych profili CSV; blokady są jawne.

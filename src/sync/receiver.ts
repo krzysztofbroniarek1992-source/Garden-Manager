@@ -1,7 +1,7 @@
 import { timeBranch } from "./time-branch-model";
 import { applyTimeBranch } from "./time-branches";
 import { hasFinancialDecision, reconstructFinancialResult, applyFinancialDecision, financialAncestors } from "./resolutions";
-import { decisionKey, financialSources, verifyFinancialEvidence, validateDecisionRequest, type FinancialDecisionRequest, type FinancialEvidence } from "./resolution-model";
+import { decisionKey, financialSources, coherentRecordBase, verifyFinancialEvidence, validateDecisionRequest, type FinancialDecisionRequest, type FinancialEvidence } from "./resolution-model";
 import { applyReportCohort } from "./report-apply";
 import { documentRegistry, validateChecks, validateAvailability } from "./report-documents";
 import { registerReportCollisions, validateReportCollisions, validateNamespaceOperation, operationHasReportCollision } from "./report-registry";
@@ -219,7 +219,7 @@ function registerConflicts(c: ReceiverContext) {
     if (open?.token===token) continue;
     if (open) open.status="superseded";
     const heads=view.heads.map(h=>c.journal.log.operations.find(o=>dotId(o)===dotId(h))!);
-    const base=recordBase(c.journal.log,key,heads);
+    const base=["visits","expenses"].includes(keyParts(key).kind)?coherentRecordBase(c.journal.log,key,heads):recordBase(c.journal.log,key,heads);
     c.receiver.conflicts.push({
       id:crypto.randomUUID(),key,kind:keyParts(key).kind,token,operations:heads.map(o=>o.id),
       baseAvailable:base.status==="value" || base.status==="deleted",base:base.status==="value" || base.status==="deleted" ? base.value : null,
@@ -330,7 +330,10 @@ function simulate(c: ReceiverContext) {
           if(recordView(c.journal.log,evidence.key).status==="conflict") {
             row.stage="conflict";row.reason="FINANCIAL_DECISIONS: Równoległe decyzje wymagają kolejnego świadomego uzgodnienia.";continue;
           }
-          const ancestors=financialAncestors(c.journal.log,o,ids);
+          if(c.journal.log.operations.some(p=>p.resolution&&!ids.has(dotId(p))&&covers(p.context,o)&&p.changes.some(x=>x.key===evidence.key))) {
+            row.stage="conflict";row.reason="Oczekuje na nowszą świadomą decyzję; nie zastosowano alternatywy.";continue;
+          }
+          const ancestors=financialAncestors(c.journal.log,o,ids,data);
           checkParents(c,o,ids,data);
           const before=businessRecords(data).get(evidence.key)??null,current=recordView(log,evidence.key);
           if(current.status==="conflict"||!same(current.value,before))
@@ -386,7 +389,9 @@ function simulate(c: ReceiverContext) {
         progress=true;
       } catch(e) {
         if (e instanceof ApplyBlocked) { row.stage=e.code==="dependency"?"waiting-records":"blocked"; row.reason=reason(e); }
-        else throw e;
+        else if(e instanceof SyncError&&hasFinancialDecision(o)&&["INVALID","PRECONDITION"].includes(e.code)) {
+          row.stage="blocked";row.reason="FINANCIAL_PROOF_REVIEW: "+reason(e);
+        } else throw e;
       }
     }
   }
@@ -523,7 +528,7 @@ export function decideFinancialConflict(c:ReceiverContext,request:FinancialDecis
     {key:decisionKey(request.id),before:null,after:evidence as unknown as Json},
   ],{id:request.id,resolution:true}),o=appended.operation!;
   verifyFinancialEvidence(c.journal.log,o);
-  const ids=applied(c),ancestors=financialAncestors(c.journal.log,o,ids);
+  const ids=applied(c),ancestors=financialAncestors(c.journal.log,o,ids,c.data);
   checkParents(c,o,ids);
   const actual=recordView(materialized(c,ids),conflict.key);
   if(actual.status==="conflict"||!same(actual.value,before))

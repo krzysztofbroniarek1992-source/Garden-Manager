@@ -26,18 +26,32 @@ function chosen(e:FinancialEvidence) {
 }
 /** No arbitrary target is trusted. Every receiver rebuilds the result from the
  * same bounded intent and immutable source evidence, without running commands. */
-export function reconstructFinancialResult(data:Data,e:FinancialEvidence,log?:ReplicaLog):Json {
+export function reconstructFinancialResult(data:Data,e:FinancialEvidence,log?:ReplicaLog,
+  checked=new Map<string,Json>(),depth=0):Json {
+  if(depth>64)throw new SyncError("LIMIT","Historia decyzji wymaga kontrolowanego archiwum; nie usunięto audytu.");
+  const cached=checked.get(e.id);if(cached)return cached;
   if(!e.baseAvailable || e.base===null || e.sources.some(s=>s.after===null))
     hold("ANCESTRY","Niezależne korzenie lub usunięcie wymagają uzgodnienia historii.");
-  for(const s of e.sources)validateFinanceValue(data,e.key,s.after);
+  for(const s of e.sources) {
+    validateFinanceValue(data,e.key,s.after);
+    const op=log?.operations.find(o=>o.id===s.operationId);
+    if(op&&hasFinancialDecision(op)) {
+      const prior=verifyFinancialEvidence(log!,op);
+      if(prior.key!==e.key||!same(reconstructFinancialResult(data,prior,log,checked,depth+1),s.after))
+        throw new SyncError("INVALID","Poprzednia decyzja nie odpowiada pełnemu audytowi.");
+    }
+  }
   validateFinanceValue(data,e.key,e.base);
   const basis=chosen(e);
   if(e.intent.kind==="visit") {
     const intent=e.intent, values=e.sources.map(s=>s.after as unknown as VisitUnit),
       value=structuredClone(basis.after as unknown as VisitUnit);
     const baseJob=(e.base as unknown as VisitUnit).job;
-    const lifecycle=!!log&&e.sources.some(s=>{
-      const op=log.operations.find(o=>o.id===s.operationId);return op&&timeBranch(op,same)?.action==="stop";
+    const lifecycle=!!log&&log.operations.some(op=>{
+      const branch=timeBranch(op,same);
+      return branch?.key===e.key&&branch.action==="stop"&&e.sources.some(s=>
+        (s.operationId===op.id||covers(s.context,op))&&
+        ((s.after as unknown as VisitUnit).job.timeHistory??[]).some(event=>event.id===branch.id));
     })&&[baseJob,...values.map(v=>v.job)].every(j=>["planned","in-progress"].includes(j.status))&&
       values.filter(v=>v.job.status!==baseJob.status).every(v=>(v.job.timeHistory??[])
         .slice((baseJob.timeHistory??[]).length).some(event=>event.kind==="started"));
@@ -47,8 +61,11 @@ export function reconstructFinancialResult(data:Data,e:FinancialEvidence,log?:Re
       return {job:{...job,...(lifecycle?{}:{status})},reportIdentities:v.reportIdentities};
     };
     for(const source of e.sources) {
-      validateSourceApprovalTransition(source.before as unknown as VisitUnit|null,source.after as unknown as VisitUnit);
-      validateSourceHistoryTransition(source.before as unknown as VisitUnit|null,source.after as unknown as VisitUnit);
+      const op=log?.operations.find(o=>o.id===source.operationId);
+      if(!op||!hasFinancialDecision(op)) {
+        validateSourceApprovalTransition(source.before as unknown as VisitUnit|null,source.after as unknown as VisitUnit);
+        validateSourceHistoryTransition(source.before as unknown as VisitUnit|null,source.after as unknown as VisitUnit);
+      }
     }
     if(values.some(v=>!same(frame(v),frame(value)))||!same(frame(e.base as unknown as VisitUnit),frame(value))||value.job.taskOccurrenceId)
       hold("SCOPE","Rozbieżne dane niefinansowe, dokumenty lub harmonogram wymagają osobnego uzgodnienia.");
@@ -92,7 +109,7 @@ export function reconstructFinancialResult(data:Data,e:FinancialEvidence,log?:Re
     value.payments=payments.sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0);
     validateTimeAudit(value.job);
     validateFinanceValue(data,e.key,json(value));
-    return json(value);
+    const result=json(value);checked.set(e.id,result);return result;
   }
   const value=structuredClone(basis.after as unknown as Expense),intent=e.intent,
     values=e.sources.map(s=>s.after as unknown as Expense),base=e.base as unknown as Expense;
@@ -120,20 +137,27 @@ export function reconstructFinancialResult(data:Data,e:FinancialEvidence,log?:Re
   value.history.push({at:stamp,amountCents:value.amountCents,categoryId:value.categoryId,
     status:value.status,reason:e.rationale});
   validateFinanceValue(data,e.key,json(value));
-  return json(value);
+  const result=json(value);checked.set(e.id,result);return result;
 }
 /** Acknowledging a decision never splits an older business multi-record unit.
  * A previous decision's other record is only its immutable technical evidence,
  * which stays in the log even when its proposed business result is superseded. */
-export function financialAncestors(log:ReplicaLog,o:Operation,settled:Set<string>) {
+export function financialAncestors(log:ReplicaLog,o:Operation,settled:Set<string>,data:Data) {
   const e=verifyFinancialEvidence(log,o),pending=log.operations.filter(p=>covers(o.context,p)&&
     !settled.has(p.origin+":"+p.sequence)&&recordMutations(p).some(c=>c.key===e.key));
   for(const p of pending) {
-    if(p.changes.length===1&&p.changes[0].key===e.key)continue;
+    if(p.changes.length===1&&p.changes[0].key===e.key) {
+      const c=p.changes[0];validateFinanceValue(data,c.key,c.before);validateFinanceValue(data,c.key,c.after);
+      if(e.key.startsWith("visits/")&&c.after!==null) {
+        validateSourceApprovalTransition(c.before as unknown as VisitUnit|null,c.after as unknown as VisitUnit);
+        validateSourceHistoryTransition(c.before as unknown as VisitUnit|null,c.after as unknown as VisitUnit);
+      }
+      continue;
+    }
     if(timeBranch(p,same)?.key===e.key)continue;
     if(hasFinancialDecision(p)) {
       const prior=verifyFinancialEvidence(log,p);
-      if(prior.key===e.key)continue;
+      if(prior.key===e.key&&same(reconstructFinancialResult(data,prior,log),prior.result))continue;
     }
     hold("ATOMIC_GROUP","Decyzja wymaga całej starszej wielorekordowej jednostki; nie podzielono operacji.");
   }

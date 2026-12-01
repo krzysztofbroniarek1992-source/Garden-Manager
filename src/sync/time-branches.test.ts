@@ -113,4 +113,49 @@ describe("owned local time closures in three independent persistent IndexedDB st
     expect(await data(a)).toEqual(committed);expect(canonical(await log(a))).toBe(wire);
     expect((await log(a)).operations.filter(o=>timeBranch(o,same)?.action==="stop")).toHaveLength(1);
   },30000);
+  it("reconciles two parallel conscious decisions with the older proven base and retains all original audits",async()=>{
+    const {a,b,c}=await base();await a.repo.command(s=>s.startTimer("visit"),()=>1000);
+    await b.repo.command(s=>s.correctJobTime("visit",9000,3600));await send(b,a);
+    await a.repo.command(s=>s.stopTimer(),()=>7000);await send(a,b);
+    const da=await decision(a,6000),db=await decision(b,7000);
+    const originalA=(await log(a)).operations.find(o=>o.id===da.id)!,originalB=(await log(b)).operations.find(o=>o.id===db.id)!;
+    await send(a,b);await send(b,c);await restart(c);
+    const cf=(await c.repo.readSyncReceiver())!.conflicts.find(c=>c.key==="visits/visit"&&c.status==="open")!;
+    expect(cf.operations.sort()).toEqual([da.id,db.id].sort());expect(cf.baseAvailable).toBe(true);
+    expect((cf.base as any).job.seconds).toBe(3600);
+    const final=await decision(c,6500);await send(c,b);await send(b,a);
+    for(let i=0;i<2;i++){await send(a,b);await send(b,c);await send(c,b);await send(b,a);}
+    for(const r of [a,b,c]) {
+      expect((await job(r)).seconds).toBe(6500);expect((await data(r)).timer).toBeNull();
+      expect((await log(r)).operations.find(o=>o.id===da.id)).toEqual(originalA);
+      expect((await log(r)).operations.find(o=>o.id===db.id)).toEqual(originalB);
+      expect((await log(r)).operations.some(o=>o.id===final.id)).toBe(true);
+    }
+    const receipts=(await c.repo.readSyncReceiver())!.receipts.filter(r=>[da.id,db.id].includes(r.operation.id));
+    expect(receipts).toHaveLength(2);expect(receipts.every(r=>r.stage==="resolved"&&r.appliedRevision===null&&r.resolvedBy===final.id)).toBe(true);
+  },60000);
+  it("does not split an older multi-record timer command during decision relay",async()=>{
+    const {a,b}=await base();
+    await a.repo.command(s=>{s.startTimer("visit");s.saveClient({id:"atomic-owned-client",name:"Synthetic",phone:"",email:"",notes:""},null);},()=>1000);
+    const source=(await log(a)).operations.at(-1)!;
+    await b.repo.command(s=>s.correctJobTime("visit",9000,3600));await send(b,a);
+    await a.repo.command(s=>s.stopTimer(),()=>7000);expect((await data(a)).timer).toBeNull();
+    const d=await decision(a,6000);await send(a,b);
+    expect((await log(b)).operations.find(o=>o.id===source.id)).toEqual(source);
+    expect((await data(b)).clients.some(c=>c.id==="atomic-owned-client")).toBe(false);
+    expect((await job(b)).seconds).toBe(9000);
+    const receipt=(await b.repo.readSyncReceiver())!.receipts.find(r=>r.operation.id===d.id)!;
+    expect(receipt.stage).toBe("blocked");expect(receipt.reason).toContain("ATOMIC_GROUP");expect(receipt.appliedRevision).toBeNull();
+  },30000);
+  it("stops an owned branch but refuses to invent common history for independent same-ID visits",async()=>{
+    const a=await replica(0),b=await replica(1);
+    const make=(title:string):Job=>({id:"visit",gardenId:"garden-1",title,date:"2026-11-23",time:"09:00",status:"planned",
+      billing:"hourly",rate:100,fixedPrice:0,seconds:3600,materials:[],notes:"",activities:[],settlement:null});
+    await a.repo.command(s=>s.saveJob(make("Synthetic A")));await b.repo.command(s=>s.saveJob(make("Synthetic B")));
+    await a.repo.command(s=>s.startTimer("visit"),()=>1000);await send(b,a);
+    await a.repo.command(s=>s.stopTimer(),()=>7000);const before=await data(a);
+    expect(before.timer).toBeNull();expect((await job(a)).seconds).toBe(3606);
+    await expect(decision(a,6000)).rejects.toThrow("ANCESTRY");expect(await data(a)).toEqual(before);
+  });
+
 });

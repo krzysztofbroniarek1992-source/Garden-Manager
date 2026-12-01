@@ -129,12 +129,27 @@ export function validateFinancialEvidence(value: unknown): asserts value is Fina
   if (value.intent.kind === "visit" && value.intent.payments.some(p => !ids.has(p.sourceOperationId)))
     invalid("Wpłata nie pochodzi z historii konfliktu.");
 }
+/** Older proven coherent ancestor of a shared unresolved frontier, never a guessed root. */
+export function coherentRecordBase(log:ReplicaLog,key:string,heads:Operation[]) {
+  let base = recordBase(log,key,heads);
+  const seen=new Set<string>();
+  // Parallel conscious decisions can share an unresolved frontier. Preserve it
+  // as evidence and find the older proven coherent record ancestor, if any.
+  while(base.status==="conflict") {
+    const token=canonical(base.heads);
+    if(seen.has(token))throw new SyncError("INVALID","Cykliczna wspólna historia decyzji.");
+    seen.add(token);
+    const parents=base.heads.map(h=>log.operations.find(o=>dotId(o)===dotId(h))!);
+    base=recordBase(log,key,parents);
+  }
+  return base;
+}
 /** Reconstruct sources at a causal frontier, never at a device clock. */
 export function financialSources(log: ReplicaLog, key: string, at: Vector = log.known) {
   const view = recordView(log,key,at);
   if (view.status !== "conflict") throw new SyncError("PRECONDITION", "Konflikt został już zmieniony lub rozstrzygnięty.");
   const heads = view.heads.map(h => log.operations.find(o => dotId(o) === dotId(h))!);
-  const base = recordBase(log,key,heads);
+  const base = coherentRecordBase(log,key,heads);
   return {
     token: canonical(view.heads),
     sources: heads.map(o => {

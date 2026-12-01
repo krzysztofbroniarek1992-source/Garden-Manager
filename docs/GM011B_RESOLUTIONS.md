@@ -163,3 +163,20 @@ planned/in-progress jest dopuszczona wyłącznie przy udowodnionej gałęzi STOP
 oryginalnym START; wybór bazowej historii określa ten status. Nie kończy wizyty
 i nie zmienia zatwierdzonego rozliczenia. Obcy otwarty pomiar musi najpierw
 dostarczyć własne zakończenie. Sam STOP nigdy nie rozwiązuje konfliktu.
+
+
+### Równoległe świadome decyzje
+
+Gdy dwie decyzje rozstrzygają tę samą udowodnioną historię równolegle, pozostają
+konfliktem. Kolejna jawna decyzja może wskazać wynik dopiero po odtworzeniu i
+zweryfikowaniu obu poprzednich decyzji, ich pełnych źródeł i starszej spójnej
+wspólnej bazy. Nie traktujemy wspólnego nierozstrzygniętego frontu jak wartości
+biznesowej. Jeżeli nie ma starszego udowodnionego przodka, nadal ANCESTRY/blocked.
+Pierwotne decyzje i audyty pozostają w logu; alternatywy nigdy niezastosowane
+otrzymują resolved, nie applied. Głębokość rekonstrukcji ograniczono do 64,
+z bezpieczną odmową wymagającą przyszłego archiwum, bez kasowania historii.
+
+Starsza wielorekordowa operacja obejmująca dodatkowy rekord pozostaje
+nierozdzielna. STOP własnej gałęzi można zapisać lokalnie, ale decyzja na odbiorcy
+nie zastosuje fragmentu grupy bez dodatkowego uzgodnienia wszystkich rekordów.
+Profile/rachunki CSV bez potwierdzonej tożsamości również nadal wymagają onboardingu.
