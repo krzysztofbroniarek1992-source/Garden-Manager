@@ -1,4 +1,4 @@
-import { applyGroupDecision, buildGroupChanges, hasGroupDecision, previewGroupScope, validateGroupEvidence, validateGroupRequest, verifyGroupDecision, type GroupDecisionRequest } from "./group-decision";
+import { applyGroupDecision, buildGroupChanges, hasGroupDecision, previewGroupScope, previewRecoveryScope, validateGroupEvidence, validateGroupRequest, verifyGroupDecision, type GroupDecisionRequest } from "./group-decision";
 import { groupBusinessWrites, groupDecisionKey, planResolutionGroup } from "./group-plan";
 import { timeBranch } from "./time-branch-model";
 import { applyTimeBranch } from "./time-branches";
@@ -117,6 +117,7 @@ export function validateReceiver(r: ReceiverState, j: JournalState) {
       decisions.has(operation.id) || !Number.isSafeInteger(commit.stateRevision) ||
       commit.stateRevision < 0 || commit.stateRevision > j.lastRevision ||
       evidence.seed !== commit.request.seed || evidence.token !== commit.request.token ||
+      evidence.recovery !== commit.request.recovery ||
       evidence.rationale !== commit.request.rationale || !same(evidence.members,
         [...commit.request.members].sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0)))
       throw new SyncError("INVALID", "Niespójne trwałe potwierdzenie decyzji grupy.");
@@ -570,7 +571,15 @@ function requireSingleFinancialScope(log: ReplicaLog, key: string, context = log
 
 export function previewGroupConflict(c: ReceiverContext, seed: string) {
   requireActive(c);
-  const scope = previewGroupScope(c.data, c.journal.log, seed);
+  return previewGroup(c, previewGroupScope(c.data, c.journal.log, seed));
+}
+
+export function previewGroupRecovery(c: ReceiverContext, operationId: string) {
+  requireActive(c);
+  return previewGroup(c, previewRecoveryScope(c.data, c.journal.log, operationId));
+}
+
+function previewGroup(c: ReceiverContext, scope: ReturnType<typeof previewGroupScope>) {
   const current = businessRecords(c.data);
   return {
     ...scope,
@@ -587,7 +596,7 @@ export function decideGroupConflict(c: ReceiverContext, request: GroupDecisionRe
     if (!same(old.request, request)) throw new SyncError("EQUIVOCATION", "UUID decyzji grupy ma inną treść.");
     return { operationId: request.id, stateRevision: old.stateRevision };
   }
-  const scope = previewGroupScope(c.data, c.journal.log, request.seed);
+  const scope = previewGroupScope(c.data, c.journal.log, request.seed, request.recovery);
   if (scope.token !== request.token || c.revision !== request.stateRevision)
     fail("Plan grupy zmienił się. Sprawdź aktualne warianty.");
   const changes = buildGroupChanges(c.data, c.journal.log, request, scope, Date.now());

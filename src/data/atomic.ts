@@ -1,5 +1,5 @@
 import type { GroupDecisionRequest } from "../sync/group-decision";
-import { decideGroupConflict, previewGroupConflict } from "../sync/receiver";
+import { decideGroupConflict, previewGroupConflict, previewGroupRecovery } from "../sync/receiver";
 import type { FinancialDecisionRequest } from "../sync/resolution-model";
 import { prepareReportSeals, checkReportOperations, documentRegistry, sealKey } from "../sync/report-documents";
 import { appendLocal, canonical, dotId } from "../sync/causal";
@@ -505,6 +505,9 @@ export class AtomicRepository {
   }
   async previewSyncGroupConflict(seed: string) {
     return this.syncTransition(c => previewGroupConflict(c, seed));
+  }
+  async previewSyncGroupRecovery(operationId: string) {
+    return this.syncTransition(c => previewGroupRecovery(c, operationId));
   }
   async resolveSyncGroupConflict(request: GroupDecisionRequest) {
     const copy = structuredClone(request);

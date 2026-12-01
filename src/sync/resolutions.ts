@@ -26,7 +26,7 @@ function chosen(e:FinancialEvidence) {
 }
 /** No arbitrary target is trusted. Every receiver rebuilds the result from the
  * same bounded intent and immutable source evidence, without running commands. */
-export type VerifiedGroupFinancial = (operation: Operation, key: string) => FinancialEvidence | undefined;
+export type VerifiedGroupFinancial = (operation: Operation, key: string) => { key: string; result: Json } | undefined;
 
 export function reconstructFinancialResult(data:Data,e:FinancialEvidence,log?:ReplicaLog,
   checked=new Map<string,Json>(),depth=0,groupFinancial?:VerifiedGroupFinancial):Json {

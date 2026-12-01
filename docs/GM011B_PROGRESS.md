@@ -774,3 +774,12 @@ wszystkie ich źródła. Stare dowody v1 pozostają odczytywane według wersji 1
 planera. Wspólny nierozstrzygnięty front nie jest bazą. Jawna decyzja dla
 wszystkich członków przechodzi ten sam atomowy zapis i kontrolę receipts.
 Regresje odtwarzają dwie i trzy równoległe decyzje oraz dalsze uzgodnienie.
+
+### Wznowienie 5c2c / B — historyczna niepełna decyzja
+
+A2 aed96534 przeszedł jednostkowe, sync, TypeScript, trwałe IndexedDB i migrację.
+previewSyncGroupRecovery wybiera rzeczywisty UUID dawnego dowodu. Odtwarza
+pierwotny sporny front, weryfikuje zapisany wynik i domyka późniejsze źródła.
+Zatwierdzenie wymaga pełnej dyspozycji i nowego UUID. Testy osobnych baz
+obejmują historyczne applied na A, blokadę na B, późniejszą korektę i relay do C
+połączony z potwierdzeniem. Weryfikacja nowego commitu w CI.

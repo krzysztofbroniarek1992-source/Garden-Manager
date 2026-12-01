@@ -64,9 +64,12 @@ function parents(change: Mutation): string[] {
  * Writes after the cut expand all overlapping groups. References whose writes
  * are entirely in the cut are prerequisites, not records to overwrite. */
 export function planResolutionGroup(log: ReplicaLog, seed: string, at: Vector = log.known,
-  version: 1 | 2 = 1, expand?: (operation: Operation) => readonly Operation[]) {
+  version: 1 | 2 = 1, expand?: (operation: Operation) => readonly Operation[],
+  anchor?: { id: string; context: Vector }) {
   if (!dominates(log.known, at)) throw new SyncError("PRECONDITION", "Brak historii planu grupy.");
-  const frontier = recordView(log, seed, at);
+  if (anchor && (version !== 2 || !dominates(at, anchor.context)))
+    throw new SyncError("PRECONDITION", "Historyczny konflikt jest poza kontekstem decyzji.");
+  const frontier = recordView(log, seed, anchor?.context ?? at);
   if (frontier.status !== "conflict") throw new SyncError("PRECONDITION", "Rekord nie ma konfliktu w tym kontekście.");
   const operations = log.operations.filter(operation => covers(at, operation));
   const sources = new Map(operations.map(operation => [dotId(operation), operation]));
@@ -235,7 +238,9 @@ export function planResolutionGroup(log: ReplicaLog, seed: string, at: Vector = 
     key, view: recordView(log, key, cut),
   }));
   return {
-    seed, context: structuredClone(at), cut, token: canonical({ seed, context: at }),
+    seed, context: structuredClone(at), cut,
+    token: canonical(anchor ? { seed, context: at, recovery: anchor.id } : { seed, context: at }),
+    recovery: anchor?.id ?? null,
     records, groups: sortedOperations(groups), sources: sortedOperations(evidence), dependencies,
     references: [...references.keys()].sort().map(key => ({ key, parents: [...references.get(key)!].sort() })),
   };

@@ -148,3 +148,12 @@ Dane finansowe, konta CSV i stare dowody wymagające szerszej grupy nadal mogą
 pozostawać znane bez statusu applied. Niepowiązane operacje stosuje się według
 dotychczasowego planu. Przywracanie danych do wspólnej historii pozostaje
 w restore-review do czasu osobnego mechanizmu onboardingu.
+
+## Odtworzenie niepełnej historycznej decyzji
+
+Historyczny podgląd otrzymuje UUID oryginalnej decyzji finansowej. Odbiorca
+weryfikuje ten dowód w jego własnym kontekście i rekonstruuje pierwotną grupę.
+Bieżący widok pojedynczego rekordu może być spójny. Nowe rozstrzygnięcie ma
+rzeczywisty historyczny front, jawne dyspozycje i pełny aktualny wektor.
+Kolejna operacja nie zmienia wcześniejszych dowodów ani statusu applied.
+Wcześniej niezastosowane źródła mogą dostać wyłącznie resolved z nowym UUID.

@@ -193,6 +193,22 @@ export function validateCausalContext(op: Operation, lookup: (origin: string, se
       fail("PRECONDITION", "Wektor operacji pomija zależności przyczynowe poprzednika.");
   }
 }
+/** Historical group recovery may acknowledge a conflict that is no longer
+ * visible at the current frontier. The receiver separately verifies the full
+ * legacy financial proof, scope, intent and reconstructed business outcome. */
+function hasHistoricalGroupConflict(log: ReplicaLog, operation: Operation) {
+  const change = operation.changes.find(c => c.key === "groupDecisions/" + operation.id);
+  const proof = change?.after;
+  if (change?.before !== null || !plain(proof) || proof.version !== 2 ||
+      proof.id !== operation.id || !identity(proof.recovery) || typeof proof.seed !== "string" ||
+      !operation.changes.some(c => c.key === proof.seed)) return false;
+  const prior = log.operations.find(source => source.id === proof.recovery && covers(operation.context, source));
+  if (!prior?.resolution || prior.changes.length !== 2 ||
+      !prior.changes.some(c => c.key === "financialDecisions/" + prior.id) ||
+      !prior.changes.some(c => c.key === proof.seed)) return false;
+  return recordView(log, proof.seed, prior.context).status === "conflict";
+}
+
 function checkPreconditions(log: ReplicaLog, op: Operation) {
   validateCausalContext(op, (origin, sequence) => log.operations.find(p => p.origin === origin && p.sequence === sequence));
   validateTimeBranchLinks(log,op,same);
@@ -203,7 +219,7 @@ function checkPreconditions(log: ReplicaLog, op: Operation) {
     if (before.status === "conflict") fail("CONFLICT", "Najpierw rozstrzygnij konflikt rekordu.");
     if (!same(before.value, c.before)) fail("PRECONDITION", "Operacja nie wynika ze wskazanej poprzedniej wersji.");
   }
-  if (op.resolution && !conflicts) fail("PRECONDITION", "Nie ma konfliktu wymagającego tej decyzji.");
+  if (op.resolution && !conflicts && !hasHistoricalGroupConflict(log, op)) fail("PRECONDITION", "Nie ma konfliktu wymagającego tej decyzji.");
 }
 function limits(log: ReplicaLog) {
   if (log.operations.length + log.waiting.length > syncLimits.operations || log.waiting.length > syncLimits.waiting)

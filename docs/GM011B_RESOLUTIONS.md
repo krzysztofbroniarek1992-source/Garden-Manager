@@ -301,3 +301,13 @@ Weryfikator korzysta z pamięci obliczeń tylko w ramach jednego przejścia.
 Odrzuca cykle oraz limity 24 zagnieżdżeń, 128 decyzji i łączny rozmiar dowodów
 powyżej limitu historii. Jedno wcześniejsze rozstrzygnięcie obejmujące tylko
 finansowy fragment, bez bieżącego konfliktu, nadal wymaga punktu B.
+
+### Odzyskanie historycznego fragmentu
+
+previewSyncGroupRecovery oraz resolveSyncGroupConflict z polem recovery
+wskazują oryginalny finansowy dowód. Źródło przechodzi pełne odtworzenie i
+sprawdzenie, że pierwotny konflikt obejmował niepodzielną grupę. Zakres nowej
+decyzji obejmuje późniejsze operacje i wymaga aktualnego tokenu i rewizji.
+Wspólny commit zachowuje wcześniejszy wynik wskazany przez retain oraz jego
+liniowe późniejsze przejścia wizyty po kontroli zwykłego adaptera domenowego.
+Późniejsze nieliniowe lub nieobsługiwane finansowe przejścia pozostają blokadą.

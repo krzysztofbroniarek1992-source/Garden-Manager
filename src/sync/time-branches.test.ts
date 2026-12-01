@@ -10,7 +10,7 @@ import { same } from "./causal";
 import { prepareTransfer,TransferAssembler } from "./packets";
 import type { Job } from "../domain";
 import { decisionKey, financialSources, type FinancialDecisionRequest, type FinancialEvidence } from "./resolution-model";
-import { reconstructFinancialResult } from "./resolutions";
+import { applyFinancialDecision, reconstructFinancialResult } from "./resolutions";
 import { businessRecords } from "./records";
 import type { GroupDecisionRequest } from "./group-decision";
 import type { Json } from "./model";
@@ -320,6 +320,76 @@ describe("owned local time closures in three independent persistent IndexedDB st
       const unchanged = await data(a);
       await send(a,b); await send(b,c); await send(c,b); await send(b,a);
       expect(await data(a)).toEqual(unchanged);
+    }
+  }, 60000);
+  it.each([false, true])("recovers an already committed legacy fragment, later correction=%s", async later => {
+    const { a, b, c } = await base();
+    const client = { id: "legacy-review-client", name: "Synthetic legacy companion", phone: "", email: "", notes: "" };
+    await a.repo.command(s => { s.startTimer("visit"); s.saveClient(client, null); }, () => 1000);
+    const original = (await log(a)).operations.at(-1)!;
+    await b.repo.command(s => s.correctJobTime("visit", 9000, 3600));
+    await send(b, a);
+    await a.repo.command(s => s.stopTimer(), () => 7000);
+    const branch = (await log(a)).operations.at(-1)!;
+    const key = "visits/visit";
+
+    // Install the exact state that an old version wrote, with an applied
+    // local entry and the original evidence. The public writer still blocks it.
+    const legacy = await a.repo["syncTransition"](context => {
+      const current = context.journal.log;
+      const evidence: FinancialEvidence = {
+        version: 1, id: crypto.randomUUID(), key, ...financialSources(current, key),
+        rationale: "Synthetic legacy applied evidence", at: 8000, result: null,
+        intent: { kind: "visit", basisOperationId: branch.id,
+          labor: { kind: "source" }, time: { kind: "seconds", seconds: 6000 }, payments: [] },
+      };
+      evidence.result = reconstructFinancialResult(context.data, evidence, current);
+      const built = appendLocal(current, [
+        { key, before: businessRecords(context.data).get(key)!, after: evidence.result },
+        { key: decisionKey(evidence.id), before: null, after: JSON.parse(JSON.stringify(evidence)) as Json },
+      ], { id: evidence.id, resolution: true });
+      const operation = built.operation!;
+      context.data = applyFinancialDecision(context.data, current, operation);
+      context.revision++;
+      context.journal.log = built.log;
+      context.journal.lastRevision = context.revision;
+      context.journal.appliedLocal.push(operation.origin + ":" + operation.sequence);
+      return operation;
+    });
+    if (later) await a.repo.command(s => s.correctJobTime("visit", 6200, 6000), () => 9000);
+    await send(a, b);
+    expect(recordView(await log(b), key).status).toBe("value");
+    const pending = (await b.repo.readSyncReceiver())!.receipts.find(r => r.operation.id === legacy.id)!;
+    expect(pending.reason).toContain("ATOMIC_GROUP");
+    expect(pending.appliedRevision).toBeNull();
+    expect((await job(b)).seconds).toBe(9000);
+    expect((await data(b)).clients.some(v => v.id === client.id)).toBe(false);
+    await expect(b.repo.previewSyncGroupConflict(key)).rejects.toThrow("konfliktu");
+    await restart(a); await restart(b);
+    const plan = await b.repo.previewSyncGroupRecovery(legacy.id);
+    expect(plan.records.map(record => record.key)).toEqual(["clients/legacy-review-client", key]);
+    expect(plan.sources.map(source => source.id)).toContain(legacy.id);
+    expect(plan.groups).toContainEqual(original);
+    const request: GroupDecisionRequest = {
+      id: crypto.randomUUID(), seed: plan.seed, token: plan.token, stateRevision: plan.stateRevision,
+      recovery: legacy.id, rationale: "Synthetic explicit legacy group recovery",
+      members: [{ key: "clients/legacy-review-client", kind: "retain" }, { key, kind: "retain" }],
+    };
+    const result = await b.repo.resolveSyncGroupConflict(request);
+    await restart(b);
+    expect(await b.repo.resolveSyncGroupConflict(request)).toEqual(result);
+    await send(b, a); await send(b, c); await restart(c);
+    for (const r of [a, b, c]) {
+      expect((await data(r)).clients.filter(v => v.id === client.id)).toEqual([client]);
+      expect((await job(r)).seconds).toBe(later ? 6200 : 6000);
+      expect((await log(r)).operations.find(o => o.id === legacy.id)).toEqual(legacy);
+      expect((await log(r)).operations.find(o => o.id === original.id)).toEqual(original);
+      expect((await log(r)).operations.find(o => o.id === request.id)?.resolution).toBe(true);
+    }
+    expect((await a.repo.readSyncJournal())!.appliedLocal).toContain(legacy.origin + ":" + legacy.sequence);
+    for (const r of [b, c]) {
+      const old = (await r.repo.readSyncReceiver())!.receipts.find(receipt => receipt.operation.id === legacy.id)!;
+      expect(old).toMatchObject({ stage: "resolved", appliedRevision: null, resolvedBy: request.id });
     }
   }, 60000);
   it("does not turn equally named same-ID companion roots into common history", async () => {
