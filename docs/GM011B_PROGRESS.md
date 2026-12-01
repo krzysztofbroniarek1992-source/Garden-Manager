@@ -787,3 +787,12 @@ połączony z potwierdzeniem. Weryfikacja nowego commitu w CI.
 Kontrola kompilacji 4b68def5 wskazała brak deklaracji opcjonalnego recovery
 w typie GroupEvidence mimo jego walidacji na granicy wejścia. Pole dopisano
 do typu. Regresja jest ponawiana na poprawionym SHA.
+
+### Wznowienie 5c2c / C — edycja i usunięcie
+
+dbbd4efe przeszedł TypeScript i pełny zestaw sync z odzyskaniem B.
+Osobna dyspozycja delete lub restore wymaga wspólnej udowodnionej tożsamości
+klienta, źródłowej alternatywy oraz braku zależności lokalnych i przyczynowych.
+Potwierdzenie usunięcia zapisuje null jako skuteczną wersję, a przywrócenie
+wybiera zachowaną edycję. Pierwotne tombstones i operacje pozostają w logu.
+Grupy z zależnościami oraz inne typy usunięć pozostają zablokowane.

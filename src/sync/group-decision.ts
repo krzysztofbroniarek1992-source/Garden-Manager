@@ -12,7 +12,7 @@ import { applyVisit, validateSourceApprovalTransition, validateSourceHistoryTran
 
 type MemberIntent =
   | { key: string; kind: "retain" }
-  | { key: string; kind: "source"; operationId: string }
+  | { key: string; kind: "source" | "delete" | "restore"; operationId: string }
   | { key: string; kind: "financial"; evidenceId: string; intent: FinancialIntent };
 
 export interface GroupDecisionRequest {
@@ -57,7 +57,7 @@ function validateMembers(value: unknown): asserts value is MemberIntent[] {
       invalid("Każdy rekord wymaga jednej jawnej dyspozycji.");
     keys.add(member.key);
     if (member.kind === "retain") exact(member, ["kind", "key"]);
-    else if (member.kind === "source") {
+    else if (member.kind === "source" || member.kind === "delete" || member.kind === "restore") {
       exact(member, ["kind", "key", "operationId"]);
       if (!id(member.operationId)) invalid("Nieprawidłowe źródło.");
     } else {
@@ -138,9 +138,21 @@ function checkedSources(data: Data, log: ReplicaLog, scope: GroupScope, proof: G
           validateSourceHistoryTransition(change.before as unknown as VisitUnit | null, change.after as unknown as VisitUnit);
         }
       } else blocked("Typ " + kind + " wymaga odrębnego adaptera.");
-      if (change.after === null) blocked("Usunięcie w grupie wymaga osobnego uzgodnienia historii.");
+      if (change.after === null && !(proof.version === 2 && kind === "clients" &&
+        proof.members.some(member => member.key === change.key && (member.kind === "delete" || member.kind === "restore"))))
+        blocked("Usunięcie w grupie wymaga osobnego uzgodnienia historii.");
     }
   }
+}
+
+function requireUnlinkedSource(log: ReplicaLog, scope: GroupScope, id: string) {
+  // A dependent source can be known but not materialized. Reject it as
+  // well, so the two sides do not silently make a different cascade.
+  if (log.operations.some(operation => covers(scope.context, operation) &&
+      groupBusinessWrites(operation).some(change =>
+        [change.before, change.after].some(value => value !== null && typeof value === "object" &&
+          !Array.isArray(value) && value.clientId === id))))
+    blocked("Edycja–usunięcie dotyczy powiązanej historii klienta.");
 }
 
 function outcomes(data: Data, log: ReplicaLog, scope: GroupScope, proof: GroupEvidence, verifier: GroupVerifier) {
@@ -188,7 +200,15 @@ function outcomes(data: Data, log: ReplicaLog, scope: GroupScope, proof: GroupEv
       financial.set(record.key, e);
       result = e.result;
     } else if ((basicKinds as readonly string[]).includes(kind)) {
-      if (member.kind === "retain" && record.view.status === "value") result = record.view.value;
+      if (member.kind === "delete" || member.kind === "restore") {
+        if (proof.version !== 2 || kind !== "clients" || record.view.reason !== "edit-delete" || shared?.status !== "value")
+          return blocked("Tylko konflikt klienta ze wspólną tożsamością może otrzymać dyspozycję usunięcia lub przywrócenia.");
+        const source = record.alternatives.find(v => v.operationId === member.operationId);
+        if (!source || (source.after === null) !== (member.kind === "delete"))
+          return blocked("Dyspozycja nie odpowiada wskazanemu źródłu usunięcia lub edycji.");
+        requireUnlinkedSource(log, scope, keyParts(record.key).id);
+        result = source.after;
+      } else if (member.kind === "retain" && record.view.status === "value") result = record.view.value;
       else if (member.kind === "source" && conflict && shared?.status === "value") {
         const source = record.alternatives.find(v => v.operationId === member.operationId);
         if (!source || source.after === null) return blocked("Nie wybrano aktywnego źródła rekordu.");
@@ -329,7 +349,14 @@ export function verifyGroupDecision(data: Data, log: ReplicaLog, operation: Oper
  * All remaining sources must fit exactly in the verified write set. */
 export function applyGroupDecision(data: Data, log: ReplicaLog, materialized: ReplicaLog, settled: Set<string>, operation: Operation) {
   const verifier = new GroupVerifier(data, log);
-  const { scope, changes, financial, continuations } = verifier.verify(operation);
+  const { evidence, scope, changes, financial, continuations } = verifier.verify(operation);
+  for (const member of evidence.members) {
+    if (member.kind !== "delete" && member.kind !== "restore") continue;
+    const id = keyParts(member.key).id;
+    const local = [...data.gardens, ...data.notes, ...data.todos, ...data.taskSchedules, ...data.taskOccurrences, ...data.photos];
+    if (local.some(record => record.clientId === id))
+      blocked("Edycja–usunięcie dotyczy klienta z lokalnymi powiązaniami.");
+  }
   const allowed = new Set(changes.map(change => change.key));
   const pending = log.operations.filter(source => covers(operation.context, source) && !settled.has(dotId(source)) &&
     groupBusinessWrites(source).some(change => allowed.has(change.key)));

@@ -392,6 +392,59 @@ describe("owned local time closures in three independent persistent IndexedDB st
       expect(old).toMatchObject({ stage: "resolved", appliedRevision: null, resolvedBy: request.id });
     }
   }, 60000);
+  it.each(["delete", "restore", "linked"] as const)("checks explicit client %s for an edit-delete group", async mode => {
+    const { a, b, c } = await base();
+    const client = { id: "removed-client", name: "Synthetic original", phone: "", email: "", notes: "" };
+    const edited = { ...client, name: "Synthetic edited" };
+    await a.repo.command(s => s.saveClient(client, null));
+    await send(a, b); await send(b, c);
+    await a.repo.command(s => { s.startTimer("visit"); s.deleteClient(client.id); }, () => 1000);
+    const deletion = (await log(a)).operations.at(-1)!;
+    await b.repo.command(s => s.saveClient(edited, client));
+    const edit = (await log(b)).operations.at(-1)!;
+    await b.repo.command(s => s.correctJobTime("visit", 9000, 3600));
+    if (mode === "linked") {
+      const fixture = (await data(b)).gardens[0];
+      await b.repo.command(s => s.saveGarden({ ...fixture, id: "dependent-garden", clientId: client.id, zones: [] }, null));
+    }
+    await send(b, a);
+    await a.repo.command(s => s.stopTimer(), () => 7000);
+    const branch = (await log(a)).operations.at(-1)!;
+    const plan = await a.repo.previewSyncGroupConflict("visits/visit");
+    const clientKey = "clients/" + client.id;
+    expect(plan.records.find(record => record.key === clientKey)?.view.reason).toBe("edit-delete");
+    const request: GroupDecisionRequest = {
+      id: crypto.randomUUID(), seed: plan.seed, token: plan.token, stateRevision: plan.stateRevision,
+      rationale: "Synthetic explicit edit-delete decision",
+      members: [
+        { key: clientKey, kind: mode === "restore" ? "restore" : "delete", operationId: mode === "restore" ? edit.id : deletion.id },
+        { key: "visits/visit", kind: "financial", evidenceId: crypto.randomUUID(),
+          intent: { kind: "visit", basisOperationId: branch.id,
+            labor: { kind: "source" }, time: { kind: "seconds", seconds: 6100 }, payments: [] } },
+      ],
+    };
+    const before = await a.repo.read();
+    const journal = await a.repo.readSyncJournal();
+    await expect(a.repo.resolveSyncGroupConflict({ ...request, members: [
+      { key: clientKey, kind: "source", operationId: edit.id }, request.members[1],
+    ] })).rejects.toThrow("Usunięcie");
+    if (mode === "linked") {
+      await expect(a.repo.resolveSyncGroupConflict(request)).rejects.toThrow("powiązanej historii");
+      expect(await a.repo.read()).toEqual(before);
+      expect(await a.repo.readSyncJournal()).toEqual(journal);
+      expect((await data(b)).gardens.some(g => g.id === "dependent-garden" && g.clientId === client.id)).toBe(true);
+      return;
+    }
+    const proof = await a.repo.resolveSyncGroupConflict(request);
+    await send(a, b); await send(b, c); await restart(c);
+    for (const r of [a, b, c]) {
+      expect((await job(r)).seconds).toBe(6100);
+      expect((await data(r)).clients.filter(value => value.id === client.id)).toEqual(mode === "restore" ? [edited] : []);
+      expect((await log(r)).operations.find(o => o.id === deletion.id)).toEqual(deletion);
+      expect((await log(r)).operations.find(o => o.id === edit.id)).toEqual(edit);
+      expect((await log(r)).operations.some(o => o.id === proof.operationId)).toBe(true);
+    }
+  }, 60000);
   it("does not turn equally named same-ID companion roots into common history", async () => {
     const { a, b } = await base();
     const client = { id: "group-independent", name: "Synthetic equal snapshot", phone: "", email: "", notes: "" };

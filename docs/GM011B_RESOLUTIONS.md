@@ -311,3 +311,12 @@ decyzji obejmuje późniejsze operacje i wymaga aktualnego tokenu i rewizji.
 Wspólny commit zachowuje wcześniejszy wynik wskazany przez retain oraz jego
 liniowe późniejsze przejścia wizyty po kontroli zwykłego adaptera domenowego.
 Późniejsze nieliniowe lub nieobsługiwane finansowe przejścia pozostają blokadą.
+
+### Edycja kontra usunięcie klienta
+
+Wersja 2 dowodu rozróżnia delete z oryginalnym źródłem usunięcia i restore
+z oryginalnym źródłem edycji. Obie możliwości wymagają wspólnego korzenia,
+pełnego zakresu decyzji i świadomego wyboru. Causal tombstone pozostaje
+w dzienniku także po przywróceniu. Odbiorca sprawdza istniejące powiązania
+i wszystkie referencje z oryginalnego kontekstu. Powiązany klient oraz
+usuwanie wizyt, ogrodów lub innych członków wymagają dalszego adaptera.
