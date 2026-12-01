@@ -1,6 +1,7 @@
+import { timeBranch } from "./time-branch-model";
 import { keyParts } from "./basic";
 import { bankParents } from "./bank";
-import { canonical, covers, dominates, dotId, join, recordMutations, recordView } from "./causal";
+import { canonical, covers, dominates, dotId, join, recordMutations, recordView, same } from "./causal";
 import { SyncError, syncLimits, type Json, type Mutation, type Operation, type ReplicaLog, type Vector } from "./model";
 import { coherentRecordBase, isDecisionKey } from "./resolution-model";
 
@@ -62,7 +63,8 @@ function parents(change: Mutation): string[] {
  * A stable cut comes only from the seed's proven common record ancestry.
  * Writes after the cut expand all overlapping groups. References whose writes
  * are entirely in the cut are prerequisites, not records to overwrite. */
-export function planResolutionGroup(log: ReplicaLog, seed: string, at: Vector = log.known) {
+export function planResolutionGroup(log: ReplicaLog, seed: string, at: Vector = log.known,
+  version: 1 | 2 = 1) {
   if (!dominates(log.known, at)) throw new SyncError("PRECONDITION", "Brak historii planu grupy.");
   const frontier = recordView(log, seed, at);
   if (frontier.status !== "conflict") throw new SyncError("PRECONDITION", "Rekord nie ma konfliktu w tym kontekście.");
@@ -72,7 +74,22 @@ export function planResolutionGroup(log: ReplicaLog, seed: string, at: Vector = 
   const root = coherentRecordBase({ ...log, operations }, seed, frontier.heads.map(originOf));
   let cut: Vector = {};
   for (const head of root.heads) {
-    const source = originOf(head);
+    let source = originOf(head);
+    // A branch can observe a foreign write without extending that write.
+    // Keep the cut causally closed and use the branch's owned ordinary
+    // ancestor. Record ancestry itself is still computed by recordBase.
+    if (version === 2) {
+      const byId = new Map(operations.map(operation => [operation.id, operation]));
+      let branch = timeBranch(source, same);
+      let steps = 0;
+      while (branch) {
+        const parent = byId.get(branch.parentId);
+        if (!parent || parent.origin !== source.origin || parent.sequence >= source.sequence || ++steps > syncLimits.operations)
+          throw new SyncError("INVALID", "Nieprawidłowa granica własnej gałęzi czasu.");
+        source = parent;
+        branch = timeBranch(source, same);
+      }
+    }
     cut = join(cut, { ...source.context, [source.origin]: source.sequence });
   }
   const writes = new Map<string, { operation: Operation; changes: Mutation[]; change: Mutation }[]>();
@@ -102,33 +119,80 @@ export function planResolutionGroup(log: ReplicaLog, seed: string, at: Vector = 
       canonical(current.value) !== canonical(before.value)) targets.add(parent);
     else prerequisites.add(parent);
   };
-  // Follow stable dependencies as well as writable members. A stable parent
-  // can itself depend on another record whose history is not in the cut.
-  const visited = new Set<string>();
-  const queue = new Set<string>(targets);
-  for (const key of queue) {
-    visited.add(key);
-    if (!targets.has(key)) {
-      const current = recordView(log, key, cut);
-      for (const parent of parents({ key, before: null, after: current.value })) {
-        recordReference(key, parent);
-        if (!visited.has(parent)) queue.add(parent);
+  // Historical v1 envelopes must be checked with their exact planner.
+  if (version === 1) {
+    // Follow stable dependencies as well as writable members. A stable parent
+    // can itself depend on another record whose history is not in the cut.
+    const visited = new Set<string>();
+    const queue = new Set<string>(targets);
+    for (const key of queue) {
+      visited.add(key);
+      if (!targets.has(key)) {
+        const current = recordView(log, key, cut);
+        for (const parent of parents({ key, before: null, after: current.value })) {
+          recordReference(key, parent);
+          if (!visited.has(parent)) queue.add(parent);
+        }
+        continue;
       }
-      continue;
+      if (targets.size > syncLimits.changes - 1) throw new SyncError("LIMIT", "Grupa przekracza limit jednej operacji.");
+      for (const row of writes.get(key) ?? []) {
+        if (covers(cut, row.operation)) continue;
+        const id = dotId(row.operation);
+        evidence.set(id, row.operation);
+        if (row.changes.length > 1) groups.set(id, row.operation);
+        for (const change of row.changes) {
+          targets.add(change.key);
+          if (!visited.has(change.key)) queue.add(change.key);
+        }
+        for (const parent of parents(row.change)) {
+          recordReference(key, parent);
+          if (!visited.has(parent)) queue.add(parent);
+        }
+      }
     }
-    if (targets.size > syncLimits.changes - 1) throw new SyncError("LIMIT", "Grupa przekracza limit jednej operacji.");
-    for (const row of writes.get(key) ?? []) {
-      if (covers(cut, row.operation)) continue;
-      const id = dotId(row.operation);
-      evidence.set(id, row.operation);
-      if (row.changes.length > 1) groups.set(id, row.operation);
-      for (const change of row.changes) {
-        targets.add(change.key);
-        if (!visited.has(change.key)) queue.add(change.key);
+  } else {
+    // Every key is processed once per role. Promotion from a dependency to
+    // a write member revisits its full source history, regardless of order.
+    const queue = [seed];
+    const queued = new Set(queue);
+    const visited = new Map<string, "dependency" | "member">();
+    const enqueue = (key: string) => {
+      const role = targets.has(key) ? "member" : "dependency";
+      const last = visited.get(key);
+      if (last === "member" || last === role || queued.has(key)) return;
+      queued.add(key);
+      queue.push(key);
+      if (queue.length > 2 * syncLimits.changes)
+        throw new SyncError("LIMIT", "Przekroczono limit grafu uzgodnienia.");
+    };
+    for (let index = 0; index < queue.length; index++) {
+      const key = queue[index];
+      queued.delete(key);
+      const member = targets.has(key);
+      visited.set(key, member ? "member" : "dependency");
+      if (targets.size >= syncLimits.changes)
+        throw new SyncError("LIMIT", "Grupa przekracza limit jednej operacji.");
+      const reference = (row: Mutation) => {
+        for (const parent of parents(row)) {
+          recordReference(key, parent);
+          enqueue(parent);
+        }
+      };
+      if (!member) {
+        reference({ key, before: null, after: recordView(log, key, cut).value });
+        continue;
       }
-      for (const parent of parents(row.change)) {
-        recordReference(key, parent);
-        if (!visited.has(parent)) queue.add(parent);
+      for (const row of writes.get(key) ?? []) {
+        if (covers(cut, row.operation)) continue;
+        const id = dotId(row.operation);
+        evidence.set(id, row.operation);
+        if (row.changes.length > 1) groups.set(id, row.operation);
+        for (const change of row.changes) {
+          targets.add(change.key);
+          enqueue(change.key);
+        }
+        reference(row.change);
       }
     }
   }

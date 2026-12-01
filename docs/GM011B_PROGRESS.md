@@ -755,3 +755,13 @@ sprawdzają teraz oddzielne oczekiwane zachowania. Dodatkowy test D zachowuje
 odrębne UUID klientów o identycznych danych. Weryfikacja historycznych decyzji
 finansowych obejmuje wszystkie decyzje wewnątrz zakresu, także wcześniejsze od
 bieżącej głowy. Pełne wyniki końcowego commitu zostaną zapisane w opisie PR.
+
+### Wznowienie 5c2c / A1 — graf i zgodność wcześniejszych dowodów
+
+Bazą jest zaakceptowany częściowy checkpoint c411dde3. Stabilny rodzic mógł
+zostać odwiedzony przed awansem do zapisywanego członka. Wersja 2 planera
+przetwarza obie role i powtarza analizę po awansie. Test odtwarza dawne
+pominięcie członka oraz identyczny zakres przy odwróconej kolejności dostawy.
+Granica wspólnej historii gałęzi pomiaru dla nowego planu nie obejmuje wiedzy
+odziedziczonej dopiero w dowodzie gałęzi. Wersja 1 pozostaje dostępna do
+odtworzenia dawnych dowodów.

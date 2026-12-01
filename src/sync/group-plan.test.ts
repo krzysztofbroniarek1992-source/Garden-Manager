@@ -59,3 +59,32 @@ describe("source-derived scope of indivisible reconciliation", () => {
     expect(roots.records[0].base.status).toBe("missing");
   });
 });
+
+it("revisits a read prerequisite promoted by a transitive overlapping group", () => {
+  const seed = "visits/v", aGarden = "gardens/a", zGarden = "gardens/z";
+  const client = "clients/c", material = "materialCatalog/m";
+  const aBefore = { id: "a", clientId: "stable", name: "Synthetic baseline" };
+  const changed = { ...aBefore, name: "Synthetic change" };
+  const old = { job: { gardenId: "a", seconds: 1 } };
+  const left = { job: { gardenId: "z", seconds: 2 } };
+  const right = { job: { gardenId: "a", seconds: 3 } };
+  const [base] = add(newLog(aId),
+    write(aGarden, null, aBefore),
+    write(zGarden, null, { id: "z", clientId: "c" }),
+    write(client, null, { id: "c", name: "Before" }),
+    write(seed, null, old));
+  const [a, first] = add(base, write(aGarden, aBefore, changed), write(material, null, { id: "m" }));
+  const [a2, second] = add(a, write(aGarden, changed, aBefore),
+    write(client, { id: "c", name: "Before" }, { id: "c", name: "After" }));
+  const [a3, visit] = add(a2, write(seed, old, left));
+  const [, competitor] = add(receive(newLog(bId), base.operations), write(seed, old, right));
+  const merged = receive(a3, [competitor]);
+  const reordered = receive(newLog(cId), [competitor, visit, second, first, ...base.operations]);
+  const strict = planResolutionGroup(merged, seed, merged.known, 2);
+  expect(strict.records.map(record => record.key)).toEqual([client, aGarden, material, seed]);
+  expect(strict.dependencies.map(record => record.key)).toContain(zGarden);
+  expect(strict.dependencies.map(record => record.key)).not.toContain(aGarden);
+  expect(strict.groups).toEqual([first, second]);
+  expect(planResolutionGroup(reordered, seed, reordered.known, 2)).toEqual(strict);
+  expect(planResolutionGroup(merged, seed).records.map(record => record.key)).not.toContain(material);
+});
