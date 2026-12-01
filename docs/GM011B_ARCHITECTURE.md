@@ -225,3 +225,29 @@ pochodzenia. groupDecisions przechowuje wyłącznie techniczny dowód i ogranicz
 intencje. group-decision.ts ponownie oblicza zapis z oryginalnych źródeł.
 Jedna transakcja IndexedDB zachowuje Data v12, journal, receiver, checkpointy
 i lokalne potwierdzenie. Techniczny schemat v2 pozostaje bez migracji.
+
+## Projekt potwierdzania tożsamości kont CSV
+
+Profil importu opisuje przestrzeń źródła i ustawienia parsera. Nie dowodzi
+tożsamości rachunku. Operator musi potwierdzić oryginalne źródła rachunku
+w obu instalacjach. Przyszły dowód techniczny wskaże obie oryginalne operacje
+utworzenia profilu, ich pełne konteksty, zweryfikowane odwołania do dowodów
+bankowych i zakres decyzji. Nie należy przenosić surowych danych rachunku
+do dziennika tylko po to, aby je porównywać. Tożsamość rachunku i tożsamość
+pojedynczej transakcji wymagają dwóch oddzielnych warunków.
+
+Po potwierdzeniu konta odrębny indeks może porównywać zweryfikowane trwałe
+identyfikatory transakcji w kontekście tego rachunku i dostawcy. Brak takiego
+identyfikatora, różne pliki, niejednoznaczne wystąpienia lub różne wydatki
+przypisane do rzekomo jednej operacji wymagają osobnej dyspozycji użytkownika.
+Kwota, opis i data mogą wskazać potrzebę sprawdzenia. Nie uprawniają do
+deduplikacji. Powiązanie rachunku nie zmienia klasyfikacji kosztów ani stanu
+istniejącej wpłaty i nie odblokowuje automatycznie czekających importów.
+
+Oryginalny origin, transactionId, statementKey, identity, match, importId,
+profileId, line i occurrence pozostają niezmienne wraz z audytem i referencjami
+wydatków. Próba scalenia dwóch już naliczonych kosztów wymaga planu i decyzji
+dla całej grupy importów, wydatków i powiązanych zakupów. Konflikt dowodów
+tożsamości lub brak wymaganej historii pozostawia blokadę bankRisk. Techniczny
+format i transakcja dowodu muszą również uwzględniać restore-review. Zwykła
+kopia biznesowa nie zachowuje pełnej historii takiego uzgodnienia.

@@ -250,3 +250,41 @@ zachowuje własną zatwierdzoną materializację i oba dowody. Trzecia replika
 nie stosuje żadnej niezatwierdzonej wersji jako zwycięzcy. Następny adapter
 musi umieć zweryfikować oba dowody i rozstrzygnąć ich pełne zbiory rekordów;
 istniejąca rekonstrukcja równoległych decyzji pojedynczego rekordu pozostaje.
+
+### Niezależne historie i granice onboardingu
+
+| Sytuacja | Dzisiejszy wynik | Wymagania dalszej decyzji |
+| --- | --- | --- |
+| Udowodniona wspólna historia | Grupa odtwarza intencje i porównuje cały wynik | Zgodne źródła, pełna grupa i walidacja całej jednostki |
+| Dwa niezależne utworzenia tego samego ID | Blokada zapisującego członka, także przy identycznej migawce | Wykazać wspólną tożsamość z niezależnego źródła albo nadać rozłączne tożsamości w planie wszystkich referencji |
+| Różne ID i podobne dane | Zachowanie obu źródłowych obiektów | Opcjonalne powiązanie wymaga oddzielnej świadomej decyzji |
+| Usunięcie kontra edycja w grupie | Blokada całej grupy, zachowany tombstone i edycja | Uzgodnić usunięcie lub jawne przywrócenie wraz z wszystkimi zależnościami |
+| Niezależne zatwierdzenia lub pomiary bez wspólnego korzenia | Blokada, zachowane obie historie | Ustalić tożsamość wizyty, własne zamknięcia pomiarów, dyspozycje wszystkich wpłat i wynik zatwierdzenia |
+| Kolizja wydanych raportów | Trwała blokada dokumentów | Zachować oba wydane dowody i uzgodnić tożsamości dokumentów bez renumeracji |
+| Dwie równoległe decyzje całych grup | Konflikt i zachowane dowody | Odtworzyć obie decyzje, domknąć sumę ich grup oraz zatwierdzić każdą nową konsekwencję |
+| Dawna decyzja jednego rekordu jest już w logu | Odbiorca odmawia częściowego zastosowania | Nowy plan musi jawnie uwzględnić stary dowód, oryginalny kontekst konfliktu i wszystkie jego grupy |
+
+Powiązanie tożsamości powinno stanowić odrębną niezmienną operację techniczną.
+Treść zawiera typ obiektu, oryginalne klucze i UUID operacji utworzenia po obu
+stronach, ich wektory, zakres powiązań oraz jawną intencję operatora i uzasadnienie.
+Wspólny identyfikator uzgodnienia nie zastępuje źródłowych ID. Odbiorca odtwarza
+plan referencji z tych operacji i potwierdza pełny zakres w transakcji. Rozbieżne
+powiązania pozostają konfliktem technicznym. Dowód tożsamości nie jest pozwoleniem
+na przepisanie historii finansowej, zdarzeń czasu lub wydanych dokumentów.
+
+### Powrót po odrzuconym STOP
+
+Całkowita odmowa zapisów nie daje trwałego znacznika chwili próby. Obecna
+transakcja przy quota/abort zachowuje Timer i pełne Data sprzed komendy. Udane
+ponowienie mierzy do chwili skutecznego zapisu. Można następnie zapisać osobną
+świadomą korektę czasu z audytem, jeśli praca fizycznie zakończyła się wcześniej.
+
+Przyszłe ponowienie w tej samej sesji może przechować w pamięci intencję STOP
+z chwilą pierwszej próby, UUID, migawką Timer i ostatnim UUID audytu. Taki
+token nie jest zapisem trwałym. Ponowienie wymaga potwierdzenia użytkownika
+po odczycie stanu, CAS tej samej lokalnej gałęzi i identycznego punktu historii.
+Przy restarcie bez zapisanego tokenu, zmianie Timer, zamkniętym pomiarze albo
+wymianie bazy nie odtwarza się rzekomego STOP. Ścieżka odzyskania to trwałe
+zamknięcie aktualnego pomiaru, a potem jawnie potwierdzona korekta. Jeśli
+magazyn znów jest dostępny, potwierdzony token oraz skuteczny STOP muszą
+zapisać się razem. Nie ma obejścia quota przez rozdzielenie zapisów.

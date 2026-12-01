@@ -315,6 +315,21 @@ describe("owned local time closures in three independent persistent IndexedDB st
     expect(await a.repo.readSyncJournal()).toEqual(journal);
     expect((await data(a)).timer).toBeNull();
   }, 60000);
+  it("keeps separately created similar clients under their own original IDs", async () => {
+    const { a, b, c } = await base();
+    const info = { name: "Synthetic similar name", phone: "", email: "", notes: "" };
+    await a.repo.command(s => s.saveClient({ ...info, id: "similar-a" }, null));
+    const opA = (await log(a)).operations.at(-1)!;
+    await b.repo.command(s => s.saveClient({ ...info, id: "similar-b" }, null));
+    const opB = (await log(b)).operations.at(-1)!;
+    await send(a, b); await send(b, c); await send(b, a);
+    for (const r of [a, b, c]) {
+      expect((await data(r)).clients.filter(client => client.name === info.name).map(client => client.id).sort())
+        .toEqual(["similar-a", "similar-b"]);
+      expect((await log(r)).operations.find(o => o.id === opA.id)).toEqual(opA);
+      expect((await log(r)).operations.find(o => o.id === opB.id)).toEqual(opB);
+    }
+  }, 30000);
   it("stops an owned branch but refuses to invent common history for independent same-ID visits",async()=>{
     const a=await replica(0),b=await replica(1);
     const make=(title:string):Job=>({id:"visit",gardenId:"garden-1",title,date:"2026-11-23",time:"09:00",status:"planned",

@@ -725,3 +725,33 @@ migawka z dwóch niezależnych operacji utworzenia nie upoważnia do połączeni
 tożsamości. Test Chromium tworzy wspólnego klienta na A i przekazuje go B/C
 przed konkurencyjnymi zmianami. Dodatkowy test sprawdza odmowę nad identycznymi
 niezależnymi korzeniami przy zachowanym prawidłowym lokalnym STOP.
+
+### 5c2c / D–F — zakres dalszej pracy i odbioru
+
+Przypadki ze wspólną historią oraz zachowanie odrębnych identyfikatorów
+mają jednoznaczną semantykę. Dla niezależnych korzeni, starszej już napisanej
+częściowej decyzji, edycji kontra usunięcie i równoległych całych decyzji
+opisano warunki bezpiecznego uzgodnienia w RESOLUTIONS. Prace D/E nie
+odblokowują takich historii ani profili. ARCHITECTURE opisuje techniczny dowód
+tożsamości rachunku i oddzielną kontrolę operacji bankowej. Podobieństwo
+danych nie pozwala zastąpić origin, identyfikatorów ani audytu.
+
+Po odrzuconym STOP nadal działa atomowa odmowa. RESOLUTIONS opisuje przyszłe
+ponowienie z nietrwałą intencją, CAS i świadomą korektą po restarcie. Zakres
+przenośnego archiwum i retencji pozostaje dalszym zadaniem.
+
+Punkt F wymaga pełnych wyników na bieżącym HEAD oraz niezależnej akceptacji.
+Zaliczenie testu blokady nie oznacza wdrożenia ścieżki uzgodnienia. Kolejne
+wznowienie powinno zacząć od adaptera dwóch równoległych całych decyzji
+i planu przyjęcia historycznej niepełnej decyzji, potem potwierdzania
+tożsamości niezależnych instalacji i rachunków. Nie uruchomiono natywnej
+synchronizacji, GUI, GM-011C ani odbioru fizycznego.
+
+Checkpoint C po poprawce 960ef95d przeszedł 913/913 jednostkowych, 230/230 sync,
+53/53 trwałych testów Chromium i migrację 1/1. Pierwsze Chromium na d0679241
+zatrzymało propagację do C przy niezależnym rekordzie startowym o tym samym ID.
+Test z rzeczywiście wspólnym korzeniem i test odmowy przy identycznej migawce
+sprawdzają teraz oddzielne oczekiwane zachowania. Dodatkowy test D zachowuje
+odrębne UUID klientów o identycznych danych. Weryfikacja historycznych decyzji
+finansowych obejmuje wszystkie decyzje wewnątrz zakresu, także wcześniejsze od
+bieżącej głowy. Pełne wyniki końcowego commitu zostaną zapisane w opisie PR.

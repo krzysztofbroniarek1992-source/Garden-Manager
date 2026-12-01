@@ -6,7 +6,7 @@ import { validateFinanceValue } from "./finance";
 import { groupBusinessWrites, groupDecisionKey, isGroupDecisionKey, planResolutionGroup } from "./group-plan";
 import { SyncError, syncLimits, type Json, type Mutation, type Operation, type ReplicaLog } from "./model";
 import { businessRecords } from "./records";
-import { coherentRecordBase, financialSources, validateFinancialIntent, type FinancialEvidence, type FinancialIntent } from "./resolution-model";
+import { coherentRecordBase, financialSources, validateFinancialIntent, verifyFinancialEvidence, type FinancialEvidence, type FinancialIntent } from "./resolution-model";
 import { applyFinancialEvidence, hasFinancialDecision, reconstructFinancialResult } from "./resolutions";
 import { validateSourceApprovalTransition, validateSourceHistoryTransition, type VisitUnit } from "./visits";
 
@@ -102,11 +102,16 @@ function scopeForEvidence(log: ReplicaLog, operation: Operation) {
   return { evidence, scope };
 }
 
-function checkedSources(data: Data, scope: GroupScope) {
+function checkedSources(data: Data, log: ReplicaLog, scope: GroupScope) {
   if (!scope.groups.length) blocked("Plan nie zawiera starszej wielorekordowej operacji.");
   for (const operation of scope.sources) {
     if (hasGroupDecision(operation)) blocked("Wcześniejsza decyzja całej grupy wymaga odrębnego uzgodnienia obu dowodów.");
-    if (hasFinancialDecision(operation)) continue;
+    if (hasFinancialDecision(operation)) {
+      const prior = verifyFinancialEvidence(log, operation);
+      if (!same(reconstructFinancialResult(data, prior, log), prior.result))
+        invalid("Starsza decyzja finansowa nie odpowiada źródłowemu dowodowi.");
+      continue;
+    }
     for (const change of groupBusinessWrites(operation)) {
       const kind = keyParts(change.key).kind;
       if ((basicKinds as readonly string[]).includes(kind)) {
@@ -133,7 +138,7 @@ function checkedSources(data: Data, scope: GroupScope) {
 function outcomes(data: Data, log: ReplicaLog, scope: GroupScope, proof: GroupEvidence) {
   const keys = scope.records.map(v => v.key);
   if (!same(proof.members.map(v => v.key), keys)) return invalid("Brak dyspozycji lub podano rekord spoza planu.");
-  checkedSources(data, scope);
+  checkedSources(data, log, scope);
   const known = new Map(log.operations.map(operation => [dotId(operation), operation]));
   const financial = new Map<string, FinancialEvidence>();
   const changes = scope.records.map((record, index): Mutation => {

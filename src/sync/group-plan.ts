@@ -23,7 +23,13 @@ function parents(change: Mutation): string[] {
   };
   for (const value of [change.before, change.after]) {
     if (!object(value)) continue;
-    for (const key of bankParents({ ...change, after: value })) keys.add(key);
+    // Old journals can contain opaque bank records accepted before the strict
+    // bank adapter. A malformed parent list cannot authorize a group outcome.
+    try {
+      for (const key of bankParents({ ...change, after: value })) keys.add(key);
+    } catch {
+      throw new SyncError("INVALID", "Nieprawidłowe zależności bankowe w historii grupy.");
+    }
     if (kind === "gardens") add("clients", value.clientId);
     if (kind === "visits" && object(value.job)) {
       add("gardens", value.job.gardenId);

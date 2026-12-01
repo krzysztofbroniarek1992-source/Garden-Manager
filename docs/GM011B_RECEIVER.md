@@ -138,3 +138,13 @@ potwierdza applied samej wiadomości. Wykrycie równoległej decyzji blokuje now
 materializację. Dopiero commitReceived nadaje applied zatwierdzonej decyzji,
 a nieprzyjętym źródłowym operacjom całej grupy nadaje resolved. Obowiązuje
 dotychczasowe ponowienie tego samego planId oraz CAS rewizji i wiedzy.
+
+## Odbiór historii wymagającej onboardingu
+
+Oddzielna więź tożsamości wymaga jawnego dowodu przyczynowego, z zachowaniem
+źródłowych UUID i niezależnego audytu. Sama równoważność snapshotów może spełnić
+warunek odczytu istniejącego rodzica. Nie jest zgodą na mutację obu korzeni.
+Dane finansowe, konta CSV i stare dowody wymagające szerszej grupy nadal mogą
+pozostawać znane bez statusu applied. Niepowiązane operacje stosuje się według
+dotychczasowego planu. Przywracanie danych do wspólnej historii pozostaje
+w restore-review do czasu osobnego mechanizmu onboardingu.
