@@ -13,7 +13,7 @@ import { decisionKey, financialSources, type FinancialDecisionRequest, type Fina
 import { applyFinancialDecision, reconstructFinancialResult } from "./resolutions";
 import { businessRecords } from "./records";
 import { verifyGroupDecision, type GroupDecisionRequest } from "./group-decision";
-import type { Json } from "./model";
+import type { Json, Operation } from "./model";
 const origins=["11111111-1111-4111-8111-111111111111","22222222-2222-4222-8222-222222222222","33333333-3333-4333-8333-333333333333"];
 class Storage {rows=new Map<string,string>();getItem(k:string){return this.rows.get(k)??null;}setItem(k:string,v:string){this.rows.set(k,v);}}
 async function replica(n:number) {
@@ -332,7 +332,7 @@ describe("owned local time closures in three independent persistent IndexedDB st
     await a.repo.command(s => s.stopTimer(), () => 7000);
     const branch = (await log(a)).operations.at(-1)!;
     await send(a, b, false); await send(b, c, false);
-    const originals = [];
+    const originals: Operation[] = [];
     for (const replica of (count === 2 ? [a, b] : [a, b, c])) {
       const plan = await replica.repo.previewSyncGroupConflict(key);
       const request: GroupDecisionRequest = {
