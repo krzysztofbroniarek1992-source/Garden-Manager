@@ -807,3 +807,12 @@ uruchomienie procesu przed i po kolejnej decyzji i po odzyskaniu historycznym,
 z kontrolą quota, idempotencji, oryginałów, płatności i dokumentów. Macierz
 RESOLUTIONS rozróżnia politykę odmowy od pozostających adapterów. Wyniki
 końcowego HEAD są sprawdzane w pełnej regresji GitHub Actions.
+
+### Domknięcie 5c2c / A — zgodne wartości i odrębne dowody
+
+Zaakceptowaną bazą jest 36a349f7. Podgląd wersji 3 odróżnia status value
+od przyczynowo równoległych dowodów grupowych. Zwraca UUID równoległych operacji,
+pełny zakres ich potwierdzonych źródeł i osobne dyspozycje. Nie zmienia
+recordView i nie nadaje biznesowego konfliktu zgodnej wartości. Potwierdzenie
+retain nie generuje korekty ani wpłaty. Dokładne ponowienie UUID nadal zwraca
+oryginalne potwierdzenie. Dowody wersji 1 i 2 zachowują własne planery.

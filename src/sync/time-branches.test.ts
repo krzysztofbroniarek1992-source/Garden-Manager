@@ -322,7 +322,63 @@ describe("owned local time closures in three independent persistent IndexedDB st
       expect(await data(a)).toEqual(unchanged);
     }
   }, 60000);
-  it("reconciles partially overlapping proofs that started from different visit conflicts", async () => {
+  it.each([2, 3])("acknowledges %i equal business outcomes without generating financial events", async count => {
+    const { a, b, c } = await base();
+    const client = { id: "equal-group-client", name: "Synthetic evidence", phone: "", email: "", notes: "" };
+    const key = "visits/visit", clientKey = "clients/" + client.id;
+    await a.repo.command(s => { s.startTimer("visit"); s.saveClient(client, null); }, () => 1000);
+    await b.repo.command(s => s.correctJobTime("visit", 9000, 3600));
+    await send(b, a);
+    await a.repo.command(s => s.stopTimer(), () => 7000);
+    const branch = (await log(a)).operations.at(-1)!;
+    await send(a, b, false); await send(b, c, false);
+    const originals = [];
+    for (const replica of (count === 2 ? [a, b] : [a, b, c])) {
+      const plan = await replica.repo.previewSyncGroupConflict(key);
+      const request: GroupDecisionRequest = {
+        id: crypto.randomUUID(), seed: key, token: plan.token, stateRevision: plan.stateRevision,
+        rationale: "Synthetic independent acknowledgement " + replica.n,
+        members: [{ key: clientKey, kind: "retain" }, { key, kind: "financial", evidenceId: crypto.randomUUID(),
+          intent: { kind: "visit", basisOperationId: branch.id,
+            labor: { kind: "source" }, time: { kind: "source" }, payments: [] } }],
+      };
+      const receipt = await replica.repo.resolveSyncGroupConflict(request);
+      expect(await replica.repo.resolveSyncGroupConflict(request)).toEqual(receipt);
+      originals.push((await log(replica)).operations.at(-1)!);
+    }
+    const selected = await data(a);
+    await send(a, b); await send(b, c); await restart(c);
+    expect(recordView(await log(c), key).status).toBe("value");
+    const plan = await c.repo.previewSyncGroupConflict(key);
+    expect(plan.parallel).toEqual(originals.map(op => op.id).sort());
+    expect(plan.records.map(record => record.key)).toEqual([clientKey, key]);
+    const decision: GroupDecisionRequest = {
+      id: crypto.randomUUID(), seed: key, token: plan.token, stateRevision: plan.stateRevision,
+      rationale: "Synthetic confirmation of all independent proofs",
+      members: plan.records.map(record => ({ key: record.key, kind: "retain" })),
+    };
+    const receipt = await c.repo.resolveSyncGroupConflict(decision);
+    await restart(c);
+    expect(await c.repo.resolveSyncGroupConflict(decision)).toEqual(receipt);
+    await send(c, b); await send(b, a);
+    for (const replica of [a, b, c]) {
+      const saved = await data(replica);
+      expect(saved.jobs).toEqual(selected.jobs);
+      expect(saved.payments).toEqual(selected.payments);
+      expect((await log(replica)).operations).toEqual(expect.arrayContaining(originals));
+      await expect(replica.repo.previewSyncGroupConflict(key)).rejects.toThrow("konfliktu lub równoległych dowodów");
+    }
+    const waiting = (await c.repo.readSyncReceiver())!.receipts.filter(row =>
+      originals.slice(0, 2).some(op => op.id === row.operation.id));
+    expect(waiting).toHaveLength(2);
+    expect(waiting.every(row => row.stage === "resolved" && row.appliedRevision === null && row.resolvedBy === decision.id)).toBe(true);
+    await a.repo.command(s => s.correctJobTime("visit", 6100, 3606), () => 10000);
+    await send(a, b); await send(b, c);
+    expect((await job(c)).seconds).toBe(6100);
+    expect((await job(c)).timeHistory).toEqual((await job(a)).timeHistory);
+  }, 60000);
+
+  it.each([false, true])("reconciles partially overlapping proofs from different seeds, equal overlap=%s", async equal => {
     const { a, b, c } = await base();
     const client = { id: "shared-group-client", name: "Synthetic baseline", phone: "", email: "", notes: "" };
     const other = { ...(await job(a)), id: "other-visit", time: "14:00" };
@@ -330,7 +386,7 @@ describe("owned local time closures in three independent persistent IndexedDB st
     await a.repo.command(s => s.saveJob(other));
     await send(a, b); await send(b, c);
     await a.repo.command(s => { s.startTimer("visit"); s.saveClient({ ...client, name: "Synthetic A" }, client); }, () => 1000);
-    await c.repo.command(s => { s.startTimer("other-visit"); s.saveClient({ ...client, name: "Synthetic C" }, client); }, () => 1000);
+    await c.repo.command(s => { s.startTimer("other-visit"); s.saveClient({ ...client, name: equal ? "Synthetic A" : "Synthetic C" }, client); }, () => 1000);
     await b.repo.command(s => s.correctJobTime("visit", 9000, 3600));
     await b.repo.command(s => s.correctJobTime("other-visit", 9000, 3600));
     await send(b, a); await send(b, c);
@@ -354,13 +410,15 @@ describe("owned local time closures in three independent persistent IndexedDB st
     const left = await review(a, "visit", 6000);
     const right = await review(c, "other-visit", 6500);
     await send(a, b, false); await send(c, b);
+    expect(recordView(await log(b), clientKey).status).toBe(equal ? "value" : "conflict");
     const plan = await b.repo.previewSyncGroupConflict(clientKey);
+    expect(plan.parallel).toEqual(equal ? [left.id, right.id].sort() : []);
     expect(plan.records.map(record => record.key)).toEqual([clientKey, "visits/other-visit", "visits/visit"]);
     expect(plan.groups).toEqual(expect.arrayContaining([left, right]));
     const req: GroupDecisionRequest = {
       id: crypto.randomUUID(), seed: clientKey, token: plan.token, stateRevision: plan.stateRevision,
       rationale: "Synthetic union of earlier atomic choices",
-      members: [{ key: clientKey, kind: "source", operationId: left.id },
+      members: [equal ? { key: clientKey, kind: "retain" } : { key: clientKey, kind: "source", operationId: left.id },
         { key: "visits/other-visit", kind: "retain" }, { key: "visits/visit", kind: "retain" }],
     };
     await b.repo.resolveSyncGroupConflict(req);

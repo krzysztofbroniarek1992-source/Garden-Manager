@@ -25,7 +25,7 @@ export interface GroupDecisionRequest {
   recovery?: string;
 }
 interface GroupEvidence {
-  version: 1 | 2;
+  version: 1 | 2 | 3;
   id: string;
   seed: string;
   token: string;
@@ -34,6 +34,7 @@ interface GroupEvidence {
   members: MemberIntent[];
   sources: string[];
   recovery?: string;
+  parallel?: string[];
 }
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -80,11 +81,16 @@ export function validateGroupRequest(value: unknown): asserts value is GroupDeci
 export function validateGroupEvidence(value: unknown): asserts value is GroupEvidence {
   canonical(value);
   const recovery = value && typeof value === "object" && Object.hasOwn(value, "recovery");
-  exact(value, ["version", "id", "seed", "token", "rationale", "at", "members", "sources", ...(recovery ? ["recovery"] : [])]);
-  if ((value.version !== 1 && value.version !== 2) || !id(value.id) || !text(value.seed, syncLimits.key) || !text(value.token, 8192) ||
+  const parallel = value && typeof value === "object" && Object.hasOwn(value, "parallel");
+  exact(value, ["version", "id", "seed", "token", "rationale", "at", "members", "sources",
+    ...(recovery ? ["recovery"] : []), ...(parallel ? ["parallel"] : [])]);
+  if (![1, 2, 3].includes(value.version as number) || !id(value.id) || !text(value.seed, syncLimits.key) || !text(value.token, 8192) ||
     !integer(value.at) || !text(value.rationale, 2000) || !Array.isArray(value.sources) ||
     value.sources.length > syncLimits.operations || !value.sources.every(id) ||
-    new Set(value.sources).size !== value.sources.length || recovery && (value.version !== 2 || !id(value.recovery))) invalid("Nieprawidłowy dowód grupy.");
+    new Set(value.sources).size !== value.sources.length || recovery && (value.version === 1 || !id(value.recovery)) ||
+    parallel && (value.version !== 3 || recovery || !Array.isArray(value.parallel) ||
+      value.parallel.length < 2 || value.parallel.length > 128 || !value.parallel.every(id) ||
+      new Set(value.parallel).size !== value.parallel.length)) invalid("Nieprawidłowy dowód grupy.");
   validateMembers(value.members);
 }
 export const hasGroupDecision = (operation: Operation) => operation.changes.some(change => isGroupDecisionKey(change.key));
@@ -99,7 +105,8 @@ function scopeForEvidence(log: ReplicaLog, operation: Operation, verifier: Group
   if (evidence.id !== operation.id || change.key !== groupDecisionKey(operation.id))
     invalid("Inna tożsamość operacji i dowodu.");
   const scope = verifier.plan(evidence.seed, operation.context, evidence.version, evidence.recovery);
-  if (scope.token !== evidence.token || !same(scope.sources.map(source => source.id), evidence.sources))
+  if (scope.token !== evidence.token || !same(scope.parallel, evidence.parallel ?? []) ||
+      !same(scope.sources.map(source => source.id), evidence.sources))
     invalid("Zmieniono zakres lub źródło grupy.");
   if (!same(operation.changes.filter(change => change.key !== groupDecisionKey(operation.id)).map(change => change.key),
     scope.records.map(record => record.key))) invalid("Nie można zastosować fragmentu grupy.");
@@ -138,7 +145,7 @@ function checkedSources(data: Data, log: ReplicaLog, scope: GroupScope, proof: G
           validateSourceHistoryTransition(change.before as unknown as VisitUnit | null, change.after as unknown as VisitUnit);
         }
       } else blocked("Typ " + kind + " wymaga odrębnego adaptera.");
-      if (change.after === null && !(proof.version === 2 && kind === "clients" &&
+      if (change.after === null && !(proof.version >= 2 && kind === "clients" &&
         proof.members.some(member => member.key === change.key && (member.kind === "delete" || member.kind === "restore"))))
         blocked("Usunięcie w grupie wymaga osobnego uzgodnienia historii.");
     }
@@ -173,7 +180,7 @@ function outcomes(data: Data, log: ReplicaLog, scope: GroupScope, proof: GroupEv
       blocked("Niezależne korzenie wymagają potwierdzenia tożsamości: " + record.key);
     let result: Json;
     if (kind === "visits" || kind === "expenses") {
-      if (proof.version === 2 && member.kind === "retain" && record.view.status === "value") {
+      if (proof.version >= 2 && member.kind === "retain" && record.view.status === "value") {
         const prior = record.view.heads.map(head => verifier.verifiedFinancial(known.get(dotId(head))!, record.key))
           .find(e => e && same(e.result, record.view.value));
         if (!prior && scope.recovery && record.key === scope.seed) {
@@ -201,7 +208,7 @@ function outcomes(data: Data, log: ReplicaLog, scope: GroupScope, proof: GroupEv
       result = e.result;
     } else if ((basicKinds as readonly string[]).includes(kind)) {
       if (member.kind === "delete" || member.kind === "restore") {
-        if (proof.version !== 2 || kind !== "clients" || record.view.reason !== "edit-delete" || shared?.status !== "value")
+        if (proof.version === 1 || kind !== "clients" || record.view.reason !== "edit-delete" || shared?.status !== "value")
           return blocked("Tylko konflikt klienta ze wspólną tożsamością może otrzymać dyspozycję usunięcia lub przywrócenia.");
         const source = record.alternatives.find(v => v.operationId === member.operationId);
         if (!source || (source.after === null) !== (member.kind === "delete"))
@@ -262,7 +269,7 @@ class GroupVerifier {
 
   constructor(private data: Data, private log: ReplicaLog) {}
 
-  plan(seed: string, context = this.log.known, version: 1 | 2 = 2, recovery?: string): GroupScope {
+  plan(seed: string, context = this.log.known, version: 1 | 2 | 3 = 3, recovery?: string): GroupScope {
     const expand = (operation: Operation) => hasGroupDecision(operation) ? this.verify(operation).scope.sources : [];
     if (!recovery) return planResolutionGroup(this.log, seed, context, version, expand);
     const anchor = this.recoveryEvidence(recovery, context);
@@ -324,19 +331,20 @@ class GroupVerifier {
 }
 
 export function previewGroupScope(data: Data, log: ReplicaLog, seed: string, recovery?: string) {
-  return new GroupVerifier(data, log).plan(seed, log.known, 2, recovery);
+  return new GroupVerifier(data, log).plan(seed, log.known, 3, recovery);
 }
 export function previewRecoveryScope(data: Data, log: ReplicaLog, id: string) {
   const verifier = new GroupVerifier(data, log);
-  return verifier.plan(verifier.recoveryEvidence(id).evidence.key, log.known, 2, id);
+  return verifier.plan(verifier.recoveryEvidence(id).evidence.key, log.known, 3, id);
 }
 
 export function buildGroupChanges(data: Data, log: ReplicaLog, request: GroupDecisionRequest, scope: GroupScope, at: number) {
   const proof: GroupEvidence = {
-    version: 2, id: request.id, seed: scope.seed, token: scope.token, rationale: request.rationale, at,
+    version: 3, id: request.id, seed: scope.seed, token: scope.token, rationale: request.rationale, at,
     members: [...request.members].sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0),
     sources: scope.sources.map(operation => operation.id),
     ...(scope.recovery ? { recovery: scope.recovery } : {}),
+    ...(scope.parallel.length ? { parallel: scope.parallel } : {}),
   };
   const { changes } = outcomes(data, log, scope, proof, new GroupVerifier(data, log));
   return [...changes, { key: groupDecisionKey(request.id), before: null, after: json(proof) }];
@@ -381,6 +389,8 @@ export function applyGroupDecision(data: Data, log: ReplicaLog, materialized: Re
   const basic = new Map(changes.filter(change => !financial.has(change.key)).map(change => [change.key, change.after]));
   let next = basic.size ? applyBasic(data, basic) : data;
   for (const e of financial.values()) {
+    const target = changes.find(change => change.key === e.key)!.after;
+    if (evidence.version === 3 && same(current.get(e.key) ?? null, target)) continue;
     next = applyFinancialEvidence(next, log, e, verifier.financialSource);
     for (const change of continuations.get(e.key) ?? []) next = applyVisit(next, change.key, change.before, change.after);
   }

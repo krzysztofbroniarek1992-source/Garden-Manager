@@ -193,13 +193,24 @@ export function validateCausalContext(op: Operation, lookup: (origin: string, se
       fail("PRECONDITION", "Wektor operacji pomija zależności przyczynowe poprzednika.");
   }
 }
+/** Group authorship is a causal fact even when all values are equal.
+ * Only a later group decision writing the same key can acknowledge its
+ * group history. An ordinary edit is not evidence of such acknowledgement. */
+export function parallelGroupFront(log: ReplicaLog, key: string, context: Vector = log.known) {
+  const members = log.operations.filter(operation => covers(context, operation) && operation.resolution &&
+    operation.changes.some(change => change.key === "groupDecisions/" + operation.id) &&
+    operation.changes.some(change => change.key === key));
+  return members.filter(operation => !members.some(later => covers(later.context, operation)))
+    .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+}
+
 /** Historical group recovery may acknowledge a conflict that is no longer
  * visible at the current frontier. The receiver separately verifies the full
  * legacy financial proof, scope, intent and reconstructed business outcome. */
 function hasHistoricalGroupConflict(log: ReplicaLog, operation: Operation) {
   const change = operation.changes.find(c => c.key === "groupDecisions/" + operation.id);
   const proof = change?.after;
-  if (change?.before !== null || !plain(proof) || proof.version !== 2 ||
+  if (change?.before !== null || !plain(proof) || (proof.version !== 2 && proof.version !== 3) ||
       proof.id !== operation.id || !identity(proof.recovery) || typeof proof.seed !== "string" ||
       !operation.changes.some(c => c.key === proof.seed)) return false;
   const prior = log.operations.find(source => source.id === proof.recovery && covers(operation.context, source));
@@ -207,6 +218,16 @@ function hasHistoricalGroupConflict(log: ReplicaLog, operation: Operation) {
       !prior.changes.some(c => c.key === "financialDecisions/" + prior.id) ||
       !prior.changes.some(c => c.key === proof.seed)) return false;
   return recordView(log, proof.seed, prior.context).status === "conflict";
+}
+
+function hasParallelGroupHistory(log: ReplicaLog, operation: Operation) {
+  const change = operation.changes.find(c => c.key === "groupDecisions/" + operation.id);
+  const proof = change?.after;
+  if (change?.before !== null || !plain(proof) || proof.version !== 3 ||
+      proof.id !== operation.id || typeof proof.seed !== "string" ||
+      !Array.isArray(proof.parallel) || !operation.changes.some(c => c.key === proof.seed)) return false;
+  const front = parallelGroupFront(log, proof.seed, operation.context);
+  return front.length > 1 && same(proof.parallel, front.map(source => source.id));
 }
 
 function checkPreconditions(log: ReplicaLog, op: Operation) {
@@ -219,7 +240,7 @@ function checkPreconditions(log: ReplicaLog, op: Operation) {
     if (before.status === "conflict") fail("CONFLICT", "Najpierw rozstrzygnij konflikt rekordu.");
     if (!same(before.value, c.before)) fail("PRECONDITION", "Operacja nie wynika ze wskazanej poprzedniej wersji.");
   }
-  if (op.resolution && !conflicts && !hasHistoricalGroupConflict(log, op)) fail("PRECONDITION", "Nie ma konfliktu wymagającego tej decyzji.");
+  if (op.resolution && !conflicts && !hasHistoricalGroupConflict(log, op) && !hasParallelGroupHistory(log, op)) fail("PRECONDITION", "Nie ma konfliktu wymagającego tej decyzji.");
 }
 function limits(log: ReplicaLog) {
   if (log.operations.length + log.waiting.length > syncLimits.operations || log.waiting.length > syncLimits.waiting)
