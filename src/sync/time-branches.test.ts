@@ -9,6 +9,7 @@ import { timeBranch } from "./time-branch-model";
 import { same } from "./causal";
 import { prepareTransfer,TransferAssembler } from "./packets";
 import type { Job } from "../domain";
+import type { Expense } from "../expenses/model";
 import { decisionKey, financialSources, type FinancialDecisionRequest, type FinancialEvidence } from "./resolution-model";
 import { applyFinancialDecision, reconstructFinancialResult } from "./resolutions";
 import { businessRecords } from "./records";
@@ -525,6 +526,11 @@ describe("owned local time closures in three independent persistent IndexedDB st
       const { a, b, c } = await base();
       const key = "visits/visit";
       const otherKey = "visits/late-visit";
+      const expenseKey = "expenses/history-dag-expense";
+      const expense: Expense = { id: "history-dag-expense", revision: 1, createdAt: 0, updatedAt: 0,
+        date: "2026-11-23", amountCents: 1000, direction: "outgoing", counterparty: "Synthetic vendor",
+        description: "Synthetic grouped expense", categoryId: (await data(a)).expenseCategories.find(row => !row.archived)!.id,
+        source: "manual", origin: null, status: "approved", note: "", history: [] };
       const client = { id: "history-dag-client", name: "Synthetic original", phone: "", email: "", notes: "" };
       const clientKey = "clients/" + client.id;
       const companion = { ...(await job(a)), id: "late-visit", time: "14:00" };
@@ -578,6 +584,7 @@ describe("owned local time closures in three independent persistent IndexedDB st
         s.correctJobTime("visit", 6500, 6000);
         s.saveClient({ ...client, name: "Synthetic later edit" }, client);
         s.saveJob(companion);
+        if (mode === "later-decision") s.saveExpense(expense, null);
       }, () => 11000);
       const later = (await log(a)).operations.at(-1)!;
       await send(a, b);
@@ -585,17 +592,24 @@ describe("owned local time closures in three independent persistent IndexedDB st
       if (mode === "later-decision") {
         await send(b, a);
         await legacyDecision(a, later.id, 7200);
-        await a.repo.command(s => s.correctJobTime("visit", 7300, 7200), () => 12000);
+        const savedExpense = (await data(a)).expenses.find(row => row.id === expense.id)!;
+        await a.repo.command(s => {
+          s.correctJobTime("visit", 7300, 7200);
+          s.saveExpense({ ...savedExpense, amountCents: 1400 }, savedExpense);
+        }, () => 12000);
         await send(a, b);
       }
       async function recovery(replica: Replica) {
         const plan = await replica.repo.previewSyncGroupRecovery(anchor.id);
-        expect(plan.records.map(record => record.key)).toEqual([clientKey, otherKey, key]);
+        expect(plan.records.map(record => record.key)).toEqual([
+          clientKey, ...(mode === "later-decision" ? [expenseKey] : []), otherKey, key,
+        ]);
         expect(plan.groups).toContainEqual(later);
         const request: GroupDecisionRequest = {
           id: crypto.randomUUID(), seed: key, token: plan.token, stateRevision: plan.stateRevision,
           recovery: anchor.id, rationale: "Synthetic complete history review",
           members: [{ key: clientKey, kind: "retain" }, { key: otherKey, kind: "retain" },
+            ...(mode === "later-decision" ? [{ key: expenseKey, kind: "retain" as const }] : []),
             mode === "branches" ? { key, kind: "financial", evidenceId: crypto.randomUUID(),
               intent: { kind: "visit", basisOperationId: later.id, labor: { kind: "source" },
                 time: { kind: "seconds", seconds: 6800 }, payments: [] } } : { key, kind: "retain" }],
@@ -627,11 +641,14 @@ describe("owned local time closures in three independent persistent IndexedDB st
           .toMatchObject({ stage: "resolved", appliedRevision: null, resolvedBy: written.operationId });
       }
       const result = await job(a);
+      const finalExpense = (await data(a)).expenses.find(row => row.id === expense.id);
+      if (mode === "later-decision") expect(finalExpense).toMatchObject({ amountCents: 1400, revision: 2 });
       expect(result.seconds).toBe(mode === "branches" ? 6800 : mode === "later-decision" ? 7300 : 6500);
       for (const replica of [a, b, c]) {
         expect((await data(replica)).clients.find(row => row.id === client.id)?.name).toBe("Synthetic later edit");
         expect((await data(replica)).jobs.find(row => row.id === companion.id)).toEqual(companion);
         expect(await job(replica)).toEqual(result);
+        expect((await data(replica)).expenses.find(row => row.id === expense.id)).toEqual(finalExpense);
         expect((await log(replica)).operations).toEqual(expect.arrayContaining([anchor, later]));
       }
     }, 90000);

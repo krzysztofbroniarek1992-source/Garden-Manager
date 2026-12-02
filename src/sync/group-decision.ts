@@ -2,7 +2,7 @@ import type { Data } from "../domain";
 import { validateData } from "../data/repository";
 import { ApplyBlocked, applyBasic, basicKinds, eligibility, keyParts } from "./basic";
 import { canonical, covers, dotId, recordView, same } from "./causal";
-import { validateFinanceValue } from "./finance";
+import { applyFinance, validateFinanceValue } from "./finance";
 import { groupBusinessWrites, groupDecisionKey, isGroupDecisionKey, planResolutionGroup } from "./group-plan";
 import { SyncError, syncLimits, type Json, type Mutation, type Operation, type ReplicaLog } from "./model";
 import { businessRecords } from "./records";
@@ -165,11 +165,16 @@ function requireUnlinkedSource(log: ReplicaLog, scope: GroupScope, id: string) {
 interface FinancialMaterialization {
   anchor: Json;
   evidence?: FinancialEvidence;
-  steps: Mutation[];
+  steps: { change: Mutation; expenseSource?: Operation }[];
 }
 
 const fromEvidence = (evidence: FinancialEvidence, steps: Mutation[] = []): FinancialMaterialization =>
-  ({ anchor: evidence.result, evidence, steps });
+  ({ anchor: evidence.result, evidence, steps: steps.map(change => ({ change })) });
+
+function manualExpense(value: Json) {
+  return value !== null && typeof value === "object" && !Array.isArray(value) &&
+    value.source === "manual" && value.direction === "outgoing" && value.origin === null;
+}
 
 function outcomes(data: Data, log: ReplicaLog, scope: GroupScope, proof: GroupEvidence, verifier: GroupVerifier) {
   const keys = scope.records.map(v => v.key);
@@ -343,14 +348,18 @@ class GroupVerifier {
         const { evidence } = this.recoveryEvidence(operation.id, scope.context);
         return evidence.key === key && same(evidence.result, change.after) ? fromEvidence(evidence) : undefined;
       }
-      if (operation.resolution || !key.startsWith("visits/")) return undefined;
+      if (operation.resolution) return undefined;
+      const manual = key.startsWith("expenses/") && manualExpense(change.after) &&
+        (change.before === null || manualExpense(change.before));
+      if (!key.startsWith("visits/") && !manual) return undefined;
+      const step = { change, ...(manual ? { expenseSource: operation } : {}) };
       const before = recordView(this.log, key, operation.context);
       if (before.status === "conflict" || !same(change.before, before.value)) return undefined;
-      if (before.status === "missing" && !legacy) return { anchor: null, steps: [change] };
+      if (before.status === "missing" && !legacy) return { anchor: null, steps: [step] };
       for (const head of before.heads) {
         const previous = known.get(dotId(head))!;
         const route = trace(previous);
-        if (route) return { ...route, steps: [...route.steps, change] };
+        if (route) return { ...route, steps: [...route.steps, step] };
       }
       return undefined;
     };
@@ -463,7 +472,7 @@ export function applyGroupDecision(data: Data, log: ReplicaLog, materialized: Re
       // A receiver may already have applied a prefix. Do not rewind it or
       // run any business command twice. Check the original unit exactly.
       for (let i = 0; i < replay.steps.length; i++) {
-        if (same(before, replay.steps[i].after)) offset = i + 1;
+        if (same(before, replay.steps[i].change.after)) offset = i + 1;
       }
     }
     if (offset === 0) {
@@ -473,7 +482,11 @@ export function applyGroupDecision(data: Data, log: ReplicaLog, materialized: Re
         blocked("Późniejsza historia nie ma zgodnego zastosowanego poprzednika.");
       }
     }
-    for (const change of replay.steps.slice(offset)) next = applyVisit(next, change.key, change.before, change.after);
+    for (const { change, expenseSource } of replay.steps.slice(offset)) {
+      next = expenseSource
+        ? applyFinance(next, new Map([[change.key, change.after]]), expenseSource)
+        : applyVisit(next, change.key, change.before, change.after);
+    }
   }
   validateData(next);
   const actual = businessRecords(next);

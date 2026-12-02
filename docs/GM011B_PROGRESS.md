@@ -837,3 +837,8 @@ niepełnej decyzji, z restartami procesu, quota, abort i ponowieniem. Pokrywają
 niezmienny lokalny JPEG, wydany raport oraz oryginalną wpłatę. Aktualna
 macierz w RESOLUTIONS wskazuje moduł, test i klasyfikację przypadku.
 Końcowe wyniki CI z dokładnym SHA zostaną odnotowane w opisie PR #29.
+
+Ostatni przegląd zakresu doprecyzował późniejszy ręczny wydatek należący
+do grupy. Zgodny wynik jest odtwarzany przez dotychczasowe applyFinance
+z oryginalnego zapisu. Test obejmuje utworzenie i późniejszą zmianę kwoty
+w zachowanej grupie. Ścieżka nie przejmuje rekordów CSV ani ich tożsamości.
