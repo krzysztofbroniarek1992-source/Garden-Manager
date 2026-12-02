@@ -816,3 +816,15 @@ pełny zakres ich potwierdzonych źródeł i osobne dyspozycje. Nie zmienia
 recordView i nie nadaje biznesowego konfliktu zgodnej wartości. Potwierdzenie
 retain nie generuje korekty ani wpłaty. Dokładne ponowienie UUID nadal zwraca
 oryginalne potwierdzenie. Dowody wersji 1 i 2 zachowują własne planery.
+
+### Domknięcie 5c2c / B — kontynuacje historyczne
+
+A fdd24e76 przeszedł TypeScript i synchronizację. W pierwszej próbie
+5feaa6b3 brakowało typu tablicy w fixture. Wersja 3 odzyskania śledzi
+spójny wynik przez pierwotne operacje. Zgodny bieżący wynik może mieć
+za podstawę wcześniejszą zatwierdzoną decyzję finansową, w tym późniejszą
+od odzyskiwanego fragmentu. Rozbieżne korekty wymagają osobnej dyspozycji.
+Towarzyszące późniejsze grupy nadal są niepodzielne. Pierwotne kroki
+zostają w dzienniku, a odbiorca stosuje wyłącznie brakujący wynik po
+walidacji. Testy obejmują równoległe próby odzyskania oraz późniejszą
+korektę po decyzji.

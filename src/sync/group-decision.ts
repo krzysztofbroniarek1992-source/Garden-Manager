@@ -162,13 +162,21 @@ function requireUnlinkedSource(log: ReplicaLog, scope: GroupScope, id: string) {
     blocked("Edycja–usunięcie dotyczy powiązanej historii klienta.");
 }
 
+interface FinancialMaterialization {
+  anchor: Json;
+  evidence?: FinancialEvidence;
+  steps: Mutation[];
+}
+
+const fromEvidence = (evidence: FinancialEvidence, steps: Mutation[] = []): FinancialMaterialization =>
+  ({ anchor: evidence.result, evidence, steps });
+
 function outcomes(data: Data, log: ReplicaLog, scope: GroupScope, proof: GroupEvidence, verifier: GroupVerifier) {
   const keys = scope.records.map(v => v.key);
   if (!same(proof.members.map(v => v.key), keys)) return invalid("Brak dyspozycji lub podano rekord spoza planu.");
   checkedSources(data, log, scope, proof, verifier);
   const known = new Map(log.operations.map(operation => [dotId(operation), operation]));
-  const financial = new Map<string, FinancialEvidence>();
-  const continuations = new Map<string, Mutation[]>();
+  const financial = new Map<string, FinancialMaterialization>();
   const changes = scope.records.map((record, index): Mutation => {
     const member = proof.members[index];
     const kind = keyParts(record.key).kind;
@@ -183,16 +191,16 @@ function outcomes(data: Data, log: ReplicaLog, scope: GroupScope, proof: GroupEv
       if (proof.version >= 2 && member.kind === "retain" && record.view.status === "value") {
         const prior = record.view.heads.map(head => verifier.verifiedFinancial(known.get(dotId(head))!, record.key))
           .find(e => e && same(e.result, record.view.value));
-        if (!prior && scope.recovery && record.key === scope.seed) {
-          const anchor = verifier.recoveryEvidence(scope.recovery, scope.context);
-          const chain = recoveryChain(scope, anchor.operation, record.view.value, anchor.evidence);
-          financial.set(record.key, anchor.evidence);
-          continuations.set(record.key, chain);
-          return { key: record.key, before: record.view.value, after: record.view.value };
+        let replay = prior?.materialization;
+        if (!replay && proof.version === 3 && (scope.recovery || scope.parallel.length)) {
+          replay = verifier.retainAt(scope, record.key);
         }
-        if (!prior) return blocked("Zachowanie finansów wymaga potwierdzonego wyniku wcześniejszej decyzji.");
-        financial.set(record.key, prior.evidence);
-        continuations.set(record.key, prior.continuation);
+        if (!replay && scope.recovery && record.key === scope.seed) {
+          const anchor = verifier.recoveryEvidence(scope.recovery, scope.context);
+          replay = fromEvidence(anchor.evidence, recoveryChain(scope, anchor.operation, record.view.value, anchor.evidence));
+        }
+        if (!replay) return blocked("Zachowanie finansów wymaga potwierdzonego wyniku wcześniejszej decyzji.");
+        financial.set(record.key, replay);
         return { key: record.key, before: record.view.value, after: record.view.value };
       }
       if (member.kind !== "financial" || !conflict ||
@@ -204,7 +212,7 @@ function outcomes(data: Data, log: ReplicaLog, scope: GroupScope, proof: GroupEv
         at: proof.at, rationale: proof.rationale, intent: member.intent, result: null,
       };
       e.result = reconstructFinancialResult(data, e, log, new Map(), 0, verifier.financialSource);
-      financial.set(record.key, e);
+      financial.set(record.key, fromEvidence(e));
       result = e.result;
     } else if ((basicKinds as readonly string[]).includes(kind)) {
       if (member.kind === "delete" || member.kind === "restore") {
@@ -233,7 +241,7 @@ function outcomes(data: Data, log: ReplicaLog, scope: GroupScope, proof: GroupEv
     } else return blocked("Typ " + kind + " nie jest obsługiwany w grupie.");
     return { key: record.key, before: conflict ? null : record.view.value, after: result };
   });
-  return { changes, financial, continuations };
+  return { changes, financial };
 }
 
 /** Only a linear, source-authored continuation is retained automatically
@@ -295,13 +303,71 @@ class GroupVerifier {
     return { operation, evidence };
   }
 
+  /** Follow an exact, causally proven financial result to its already
+   * verified decision or a stable visit boundary. Equal tips are replay
+   * alternatives only. They are not collapsed in the audit. */
+  retainAt(scope: GroupScope, key: string): FinancialMaterialization {
+    const view = recordView(this.log, key, scope.context);
+    const boundary = recordView(this.log, key, scope.cut);
+    const sources = new Set(scope.sources.map(source => source.id));
+    const known = new Map(this.log.operations.map(operation => [dotId(operation), operation]));
+    const legacy = scope.recovery && key === scope.seed ? this.recoveryEvidence(scope.recovery, scope.context).operation : null;
+    const cache = new Map<string, FinancialMaterialization | undefined>();
+    const visiting = new Set<string>();
+    const trace = (operation: Operation): FinancialMaterialization | undefined => {
+      if (visiting.has(operation.id)) return invalid("Cykliczna kontynuacja finansowa.");
+      if (cache.has(operation.id)) return cache.get(operation.id);
+      if (visiting.size >= 64 || cache.size + visiting.size >= 256)
+        throw new SyncError("LIMIT", "Przekroczono limit odtworzenia kontynuacji finansowej.");
+      visiting.add(operation.id);
+      try {
+        const result = reconstruct(operation);
+        cache.set(operation.id, result);
+        return result;
+      } finally {
+        visiting.delete(operation.id);
+      }
+    };
+    const reconstruct = (operation: Operation): FinancialMaterialization | undefined => {
+      if (legacy && operation.id !== legacy.id && !covers(operation.context, legacy)) return undefined;
+      const change = groupBusinessWrites(operation).find(item => item.key === key);
+      if (!change || change.after === null) return undefined;
+      if (!sources.has(operation.id)) {
+        return !legacy && covers(scope.cut, operation) && boundary.status === "value" && same(change.after, boundary.value)
+          ? { anchor: boundary.value, steps: [] } : undefined;
+      }
+      if (hasGroupDecision(operation)) {
+        return this.verifiedFinancial(operation, key)?.materialization;
+      }
+      if (hasFinancialDecision(operation)) {
+        const { evidence } = this.recoveryEvidence(operation.id, scope.context);
+        return evidence.key === key && same(evidence.result, change.after) ? fromEvidence(evidence) : undefined;
+      }
+      if (operation.resolution || !key.startsWith("visits/")) return undefined;
+      const before = recordView(this.log, key, operation.context);
+      if (before.status === "conflict" || !same(change.before, before.value)) return undefined;
+      if (before.status === "missing" && !legacy) return { anchor: null, steps: [change] };
+      for (const head of before.heads) {
+        const previous = known.get(dotId(head))!;
+        const route = trace(previous);
+        if (route) return { ...route, steps: [...route.steps, change] };
+      }
+      return undefined;
+    };
+    for (const head of view.heads) {
+      const result = trace(known.get(dotId(head))!);
+      if (result) return result;
+    }
+    return blocked("Późniejszy stan wymaga jawnego uzgodnienia z pełnym dowodem finansowym.");
+  }
+
   verifiedFinancial(operation: Operation, key: string) {
     if (!hasGroupDecision(operation)) return undefined;
     const verified = this.verify(operation);
-    const evidence = verified.financial.get(key);
-    if (!evidence) return undefined;
+    const materialization = verified.financial.get(key);
+    if (!materialization) return undefined;
     const result = verified.changes.find(change => change.key === key)!.after;
-    return { key, result, evidence, continuation: verified.continuations.get(key) ?? [] };
+    return { key, result, materialization };
   }
 
   financialSource = (operation: Operation, key: string) => this.verifiedFinancial(operation, key);
@@ -357,7 +423,7 @@ export function verifyGroupDecision(data: Data, log: ReplicaLog, operation: Oper
  * All remaining sources must fit exactly in the verified write set. */
 export function applyGroupDecision(data: Data, log: ReplicaLog, materialized: ReplicaLog, settled: Set<string>, operation: Operation) {
   const verifier = new GroupVerifier(data, log);
-  const { evidence, scope, changes, financial, continuations } = verifier.verify(operation);
+  const { evidence, scope, changes, financial } = verifier.verify(operation);
   for (const member of evidence.members) {
     if (member.kind !== "delete" && member.kind !== "restore") continue;
     const id = keyParts(member.key).id;
@@ -388,11 +454,26 @@ export function applyGroupDecision(data: Data, log: ReplicaLog, materialized: Re
   }
   const basic = new Map(changes.filter(change => !financial.has(change.key)).map(change => [change.key, change.after]));
   let next = basic.size ? applyBasic(data, basic) : data;
-  for (const e of financial.values()) {
-    const target = changes.find(change => change.key === e.key)!.after;
-    if (evidence.version === 3 && same(current.get(e.key) ?? null, target)) continue;
-    next = applyFinancialEvidence(next, log, e, verifier.financialSource);
-    for (const change of continuations.get(e.key) ?? []) next = applyVisit(next, change.key, change.before, change.after);
+  for (const [key, replay] of financial) {
+    const target = changes.find(change => change.key === key)!.after;
+    const before = businessRecords(next).get(key) ?? null;
+    if (evidence.version === 3 && same(before, target)) continue;
+    let offset = 0;
+    if (evidence.version === 3) {
+      // A receiver may already have applied a prefix. Do not rewind it or
+      // run any business command twice. Check the original unit exactly.
+      for (let i = 0; i < replay.steps.length; i++) {
+        if (same(before, replay.steps[i].after)) offset = i + 1;
+      }
+    }
+    if (offset === 0) {
+      if (replay.evidence) {
+        next = applyFinancialEvidence(next, log, replay.evidence, verifier.financialSource);
+      } else if (!same(before, replay.anchor)) {
+        blocked("Późniejsza historia nie ma zgodnego zastosowanego poprzednika.");
+      }
+    }
+    for (const change of replay.steps.slice(offset)) next = applyVisit(next, change.key, change.before, change.after);
   }
   validateData(next);
   const actual = businessRecords(next);

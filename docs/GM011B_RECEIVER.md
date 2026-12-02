@@ -157,3 +157,15 @@ Bieżący widok pojedynczego rekordu może być spójny. Nowe rozstrzygnięcie m
 rzeczywisty historyczny front, jawne dyspozycje i pełny aktualny wektor.
 Kolejna operacja nie zmienia wcześniejszych dowodów ani statusu applied.
 Wcześniej niezastosowane źródła mogą dostać wyłącznie resolved z nowym UUID.
+
+### Dowód v3
+
+Przy zgodnym recordView osobny front równoległych decyzji ustala potrzebę
+świadomego uzgodnienia. Powtórzenie istniejącego UUID nie tworzy drugiego
+dowodu. Odbiorca sprawdza zamknięcie grupy i wynik retain, zachowując
+historię przed i po decyzji. Przy odzyskaniu historii wariant rozbieżny
+wymaga jawnej dyspozycji. Dla zgodnego wyniku wizyta ma ścieżkę od
+zweryfikowanej decyzji lub stabilnej bazy do dokładnej wartości.
+Odbiorca nie cofa już zastosowanego prefiksu. Receipts zachowują
+rzeczywisty applied, a niezastosowane źródła dostają resolved dopiero
+razem z zatwierdzeniem pełnego wyniku.

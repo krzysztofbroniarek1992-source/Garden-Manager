@@ -508,6 +508,122 @@ describe("owned local time closures in three independent persistent IndexedDB st
       expect(old).toMatchObject({ stage: "resolved", appliedRevision: null, resolvedBy: request.id });
     }
   }, 60000);
+  it.each(["branches", "later-decision", "parallel-recovery"] as const)(
+    "reconciles an incomplete historical group with %s", async mode => {
+      const { a, b, c } = await base();
+      const key = "visits/visit";
+      const otherKey = "visits/late-visit";
+      const client = { id: "history-dag-client", name: "Synthetic original", phone: "", email: "", notes: "" };
+      const clientKey = "clients/" + client.id;
+      const companion = { ...(await job(a)), id: "late-visit", time: "14:00" };
+      async function legacyDecision(replica: Replica, basisOperationId: string, seconds: number) {
+        return replica.repo["syncTransition"](context => {
+          const prior = context.journal.log;
+          const e: FinancialEvidence = {
+            version: 1, id: crypto.randomUUID(), key, ...financialSources(prior, key),
+            rationale: "Synthetic prior-version financial decision", at: 8000, result: null,
+            intent: { kind: "visit", basisOperationId, labor: { kind: "source" },
+              time: { kind: "seconds", seconds }, payments: [] },
+          };
+          e.result = reconstructFinancialResult(context.data, e, prior);
+          const written = appendLocal(prior, [
+            { key, before: businessRecords(context.data).get(key)!, after: e.result },
+            { key: decisionKey(e.id), before: null, after: JSON.parse(JSON.stringify(e)) as Json },
+          ], { id: e.id, resolution: true });
+          const operation = written.operation!;
+          context.data = applyFinancialDecision(context.data, prior, operation);
+          context.revision++;
+          context.journal.log = written.log;
+          context.journal.lastRevision = context.revision;
+          context.journal.appliedLocal.push(operation.origin + ":" + operation.sequence);
+          return operation;
+        });
+      }
+      await a.repo.command(s => { s.startTimer("visit"); s.saveClient(client, null); }, () => 1000);
+      await b.repo.command(s => s.correctJobTime("visit", 9000, 3600));
+      await send(b, a);
+      await a.repo.command(s => s.stopTimer(), () => 7000);
+      const anchor = await legacyDecision(a, (await log(a)).operations.at(-1)!.id, 6000);
+      await send(a, b); await send(b, c);
+      expect((await b.repo.readSyncReceiver())!.receipts.find(r => r.operation.id === anchor.id)?.reason).toContain("ATOMIC_GROUP");
+
+      if (mode !== "parallel-recovery") {
+        // C represents an installation that already stored the old fragment.
+        // Keep that receipt applied when the new full group is committed.
+        await c.repo["syncTransition"](context => {
+          const row = context.receiver.receipts.find(r => r.operation.id === anchor.id)!;
+          context.data = applyFinancialDecision(context.data, context.journal.log, anchor);
+          context.revision++;
+          context.journal.lastRevision = context.revision;
+          row.stage = "applied";
+          row.reason = "";
+          row.appliedRevision = context.revision;
+          context.receiver.plan = null;
+        });
+        await c.repo.command(s => s.correctJobTime("visit", 7000, 6000), () => 10000);
+      }
+      await a.repo.command(s => {
+        s.correctJobTime("visit", 6500, 6000);
+        s.saveClient({ ...client, name: "Synthetic later edit" }, client);
+        s.saveJob(companion);
+      }, () => 11000);
+      const later = (await log(a)).operations.at(-1)!;
+      await send(a, b);
+      if (mode !== "parallel-recovery") await send(c, b);
+      if (mode === "later-decision") {
+        await send(b, a);
+        await legacyDecision(a, later.id, 7200);
+        await a.repo.command(s => s.correctJobTime("visit", 7300, 7200), () => 12000);
+        await send(a, b);
+      }
+      async function recovery(replica: Replica) {
+        const plan = await replica.repo.previewSyncGroupRecovery(anchor.id);
+        expect(plan.records.map(record => record.key)).toEqual([clientKey, otherKey, key]);
+        expect(plan.groups).toContainEqual(later);
+        const request: GroupDecisionRequest = {
+          id: crypto.randomUUID(), seed: key, token: plan.token, stateRevision: plan.stateRevision,
+          recovery: anchor.id, rationale: "Synthetic complete history review",
+          members: [{ key: clientKey, kind: "retain" }, { key: otherKey, kind: "retain" },
+            mode === "branches" ? { key, kind: "financial", evidenceId: crypto.randomUUID(),
+              intent: { kind: "visit", basisOperationId: later.id, labor: { kind: "source" },
+                time: { kind: "seconds", seconds: 6800 }, payments: [] } } : { key, kind: "retain" }],
+        };
+        return replica.repo.resolveSyncGroupConflict(request);
+      }
+      if (mode === "parallel-recovery") {
+        const left = await recovery(a), right = await recovery(b);
+        await send(a, b); await send(b, c); await restart(c);
+        expect(recordView(await log(c), key).status).toBe("value");
+        const plan = await c.repo.previewSyncGroupConflict(key);
+        expect(plan.parallel).toEqual([left.operationId, right.operationId].sort());
+        const request: GroupDecisionRequest = {
+          id: crypto.randomUUID(), seed: key, token: plan.token, stateRevision: plan.stateRevision,
+          rationale: "Synthetic verification of concurrent recoveries",
+          members: plan.records.map(record => ({ key: record.key, kind: "retain" })),
+        };
+        const written = await c.repo.resolveSyncGroupConflict(request);
+        await restart(c);
+        expect(await c.repo.resolveSyncGroupConflict(request)).toEqual(written);
+        await send(c, b); await send(b, a);
+      } else {
+        const appliedRevision = (await c.repo.readSyncReceiver())!.receipts.find(r => r.operation.id === anchor.id)!.appliedRevision;
+        const written = await recovery(b);
+        await send(b, a); await send(b, c);
+        const receiver = (await c.repo.readSyncReceiver())!;
+        expect(receiver.receipts.find(r => r.operation.id === anchor.id)).toMatchObject({ stage: "applied", appliedRevision });
+        expect((await b.repo.readSyncReceiver())!.receipts.find(r => r.operation.id === anchor.id))
+          .toMatchObject({ stage: "resolved", appliedRevision: null, resolvedBy: written.operationId });
+      }
+      const result = await job(a);
+      expect(result.seconds).toBe(mode === "branches" ? 6800 : mode === "later-decision" ? 7300 : 6500);
+      for (const replica of [a, b, c]) {
+        expect((await data(replica)).clients.find(row => row.id === client.id)?.name).toBe("Synthetic later edit");
+        expect((await data(replica)).jobs.find(row => row.id === companion.id)).toEqual(companion);
+        expect(await job(replica)).toEqual(result);
+        expect((await log(replica)).operations).toEqual(expect.arrayContaining([anchor, later]));
+      }
+    }, 90000);
+
   it.each(["delete", "restore", "linked"] as const)("checks explicit client %s for an edit-delete group", async mode => {
     const { a, b, c } = await base();
     const client = { id: "removed-client", name: "Synthetic original", phone: "", email: "", notes: "" };
