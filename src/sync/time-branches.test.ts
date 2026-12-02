@@ -27,11 +27,12 @@ async function restart(r:Replica){await r.repo.close();r.repo=new AtomicReposito
 const data=async(r:Replica)=>(await r.repo.read()).data;
 const job=async(r:Replica)=>(await data(r)).jobs.find(j=>j.id==="visit")!;
 const log=async(r:Replica)=>(await r.repo.readSyncJournal())!.log;
-async function send(a:Replica,b:Replica,apply=true) {
+async function send(a:Replica,b:Replica,apply=true,reverse=false) {
   if(Math.abs(a.n-b.n)===2)throw Error("A-C link forbidden");
   const packet=await prepareTransfer((await a.repo.readSyncJournal())!,(await log(b)).known),parser=new TransferAssembler(packet.offer);
   for(const p of [...packet.chunks].reverse())parser.accept(p);
-  await b.repo.receiveSyncOperations((await parser.finish()).operations);
+  const operations = (await parser.finish()).operations;
+  await b.repo.receiveSyncOperations(reverse ? [...operations].reverse() : operations);
   const plan=await b.repo.planSyncOperations();if(apply&&plan.plan)await b.repo.applySyncPlan(plan.plan.id);return plan;
 }
 async function base() {
@@ -347,8 +348,11 @@ describe("owned local time closures in three independent persistent IndexedDB st
       originals.push((await log(replica)).operations.at(-1)!);
     }
     const selected = await data(a);
-    await send(a, b); await send(b, c); await restart(c);
+    await send(a, b); await send(b, c, true, true); await restart(c);
     expect(recordView(await log(c), key).status).toBe("value");
+    const duplicate = await c.repo.receiveSyncOperations([originals[0]]);
+    expect(duplicate.received).toEqual([]);
+    expect(duplicate.duplicates).toHaveLength(1);
     const plan = await c.repo.previewSyncGroupConflict(key);
     expect(plan.parallel).toEqual(originals.map(op => op.id).sort());
     expect(plan.records.map(record => record.key)).toEqual([clientKey, key]);
@@ -357,9 +361,17 @@ describe("owned local time closures in three independent persistent IndexedDB st
       rationale: "Synthetic confirmation of all independent proofs",
       members: plan.records.map(record => ({ key: record.key, kind: "retain" })),
     };
+    const unchanged = await c.repo.read();
+    await expect(c.repo.resolveSyncGroupConflict({ ...decision, token: decision.token + "x" }))
+      .rejects.toThrow("Plan grupy zmienił się");
+    await expect(c.repo.resolveSyncGroupConflict({ ...decision, members: decision.members.slice(1) }))
+      .rejects.toThrow("GROUP_PROOF");
+    expect(await c.repo.read()).toEqual(unchanged);
     const receipt = await c.repo.resolveSyncGroupConflict(decision);
     await restart(c);
     expect(await c.repo.resolveSyncGroupConflict(decision)).toEqual(receipt);
+    await expect(c.repo.resolveSyncGroupConflict({ ...decision, rationale: "Synthetic rejected UUID reuse" }))
+      .rejects.toThrow("UUID");
     await send(c, b); await send(b, a);
     for (const replica of [a, b, c]) {
       const saved = await data(replica);

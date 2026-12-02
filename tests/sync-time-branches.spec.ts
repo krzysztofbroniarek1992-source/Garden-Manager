@@ -403,7 +403,7 @@ test.describe("whole group decisions in persistent Chromium databases", () => {
   });
 });
 
-for (const mode of ["parallel", "recovery"] as const) {
+for (const mode of ["parallel", "recovery", "equal", "branches"] as const) {
   test("reconstructs " + mode + " group evidence across Chromium process restarts", async ({ baseURL }) => {
     test.setTimeout(180000);
     const dir = await mkdtemp(path.join(tmpdir(), "gm-group-review-"));
@@ -425,10 +425,10 @@ for (const mode of ["parallel", "recovery"] as const) {
         await rig.send("B", "A");
         await rig.control("A", "stop", 7000);
         const branch = (await A.repo.readSyncJournal()).log.operations.at(-1);
-        const member = (basisOperationId: string, seconds: number) => ({
+        const member = (basisOperationId: string, seconds: number | null) => ({
           key, kind: "financial", evidenceId: crypto.randomUUID(),
           intent: { kind: "visit", basisOperationId, labor: { kind: "source" },
-            time: { kind: "seconds", seconds },
+            time: seconds === null ? { kind: "source" } : { kind: "seconds", seconds },
             payments: [{ id: "active-payment", action: "keep", sourceOperationId: basisOperationId }] },
         });
         const request = (plan: any, financial: any) => ({
@@ -437,17 +437,23 @@ for (const mode of ["parallel", "recovery"] as const) {
           members: [{ key: "clients/" + client.id, kind: "retain" }, financial],
         });
         let outcome, earlier;
-        const target = mode === "parallel" ? "C" : "B";
-        if (mode === "parallel") {
+        const equal = mode === "equal";
+        const target = mode === "parallel" || equal ? "C" : "B";
+        const expectedHistory = equal ? (await rig.data("A")).jobs.find((job: any) => job.id === "timer-visit").timeHistory : null;
+        let expectedClient = client;
+        if (mode === "parallel" || equal) {
           await rig.send("A", "B", false);
-          const left = request(await A.repo.previewSyncGroupConflict(key), member(branch.id, 6000));
-          const right = request(await B.repo.previewSyncGroupConflict(key), member(branch.id, 6500));
+          const left = request(await A.repo.previewSyncGroupConflict(key), member(branch.id, equal ? null : 6000));
+          const right = request(await B.repo.previewSyncGroupConflict(key), member(branch.id, equal ? null : 6500));
           await A.repo.resolveSyncGroupConflict(left);
           await B.repo.resolveSyncGroupConflict(right);
           await rig.send("A", "B");
           await rig.send("B", "C");
           earlier = [left.id, right.id];
-          outcome = request(await C.repo.previewSyncGroupConflict(key), member(left.id, 6300));
+          const plan = await C.repo.previewSyncGroupConflict(key);
+          if (equal && (plan.parallel.length !== 2 || plan.records.some((r: any) => r.view.status !== "value")))
+            throw Error("The equal outcomes must have distinct proofs without a value conflict.");
+          outcome = request(plan, equal ? { key, kind: "retain" } : member(left.id, 6300));
         } else {
           const causal = "/src/sync/causal.ts", proof = "/src/sync/resolution-model.ts";
           const results = "/src/sync/resolutions.ts", projection = "/src/sync/records.ts";
@@ -473,13 +479,38 @@ for (const mode of ["parallel", "recovery"] as const) {
             return written.operation;
           });
           earlier = [legacy.id];
-          await A.repo.command((store: any) => store.correctJobTime("timer-visit", 6200, 6000), () => 9000);
-          await rig.send("A", "B");
-          outcome = { ...request(await B.repo.previewSyncGroupRecovery(legacy.id), { key, kind: "retain" }), recovery: legacy.id };
+          if (mode === "branches") {
+            await rig.send("A", "B"); await rig.send("B", "C");
+            // Synthetic state of an older installation that had applied
+            // the financial fragment before receiving the full group.
+            await C.repo.syncTransition((ctx: any) => {
+              const row = ctx.receiver.receipts.find((r: any) => r.operation.id === legacy.id);
+              ctx.data = applyFinancialDecision(ctx.data, ctx.journal.log, legacy);
+              ctx.revision++;
+              ctx.journal.lastRevision = ctx.revision;
+              row.stage = "applied";
+              row.reason = "";
+              row.appliedRevision = ctx.revision;
+              ctx.receiver.plan = null;
+            });
+            await C.repo.command((store: any) => store.correctJobTime("timer-visit", 6900, 6000), () => 10000);
+            expectedClient = { ...client, name: "Synthetic subsequent group edit" };
+            await A.repo.command((store: any) => {
+              store.correctJobTime("timer-visit", 6200, 6000);
+              store.saveClient(expectedClient, client);
+            }, () => 9000);
+            const left = (await A.repo.readSyncJournal()).log.operations.at(-1);
+            await rig.send("A", "B"); await rig.send("C", "B");
+            outcome = { ...request(await B.repo.previewSyncGroupRecovery(legacy.id), member(left.id, 6700)), recovery: legacy.id };
+          } else {
+            await A.repo.command((store: any) => store.correctJobTime("timer-visit", 6200, 6000), () => 9000);
+            await rig.send("A", "B");
+            outcome = { ...request(await B.repo.previewSyncGroupRecovery(legacy.id), { key, kind: "retain" }), recovery: legacy.id };
+          }
         }
         const before = await rig.state(target);
         await rig.close();
-        return { issued, photo, jpegSha, client, outcome, earlier, target, original, before, key };
+        return { issued, photo, jpegSha, expectedClient, expectedHistory, outcome, earlier, target, original, before, key };
       }, mode);
       for (const id of prepared.earlier) {
         expect(prepared.before.receiver.receipts.find((r: any) => r.operation.id === id)?.appliedRevision).toBeNull();
@@ -502,14 +533,25 @@ for (const mode of ["parallel", "recovery"] as const) {
         catch (error) { failure = (error as Error).message; }
         finally { IDBObjectStore.prototype.put = put; }
         const rollback = await rig.state(input.target);
+        let aborted = "";
+        IDBObjectStore.prototype.put = function (value, key) {
+          if (this.name === "sync" && key === "receiver-v1") throw new DOMException("Synthetic abort", "AbortError");
+          return put.call(this, value, key);
+        };
+        try { await repo.resolveSyncGroupConflict(input.outcome); }
+        catch (error) { aborted = (error as Error).message; }
+        finally { IDBObjectStore.prototype.put = put; }
+        const afterAbort = await rig.state(input.target);
         const receipt = await repo.resolveSyncGroupConflict(input.outcome);
         const saved = await rig.state(input.target);
         await rig.close();
-        return { before, rollback, failure, receipt, saved };
+        return { before, rollback, failure, aborted, afterAbort, receipt, saved };
       }, prepared);
       expect(written.before).toEqual(prepared.before);
       expect(written.failure).toContain("Synthetic quota");
       expect(written.rollback).toEqual(written.before);
+      expect(written.aborted).toContain("Synthetic abort");
+      expect(written.afterAbort).toEqual(written.before);
       await context.close();
       context = await chromium.launchPersistentContext(dir, { baseURL });
       page = await context.newPage();
@@ -530,8 +572,10 @@ for (const mode of ["parallel", "recovery"] as const) {
       expect(final.sha).toBe(prepared.jpegSha);
       for (const state of final.states) {
         const { data } = state.state;
-        expect(data.jobs.find((job: any) => job.id === "timer-visit").seconds).toBe(mode === "parallel" ? 6300 : 6200);
-        expect(data.clients.filter((client: any) => client.id === prepared.client.id)).toEqual([prepared.client]);
+        const job = data.jobs.find((job: any) => job.id === "timer-visit");
+        expect(job.seconds).toBe({ parallel: 6300, recovery: 6200, equal: 3606, branches: 6700 }[mode]);
+        if (prepared.expectedHistory) expect(job.timeHistory).toEqual(prepared.expectedHistory);
+        expect(data.clients.filter((client: any) => client.id === prepared.expectedClient.id)).toEqual([prepared.expectedClient]);
         expect(data.jobs.find((job: any) => job.id === "visit").reports).toEqual([prepared.issued.record]);
         expect(data.payments.filter((payment: any) => payment.id === "active-payment")).toHaveLength(1);
         expect(data.timer).toBeNull();

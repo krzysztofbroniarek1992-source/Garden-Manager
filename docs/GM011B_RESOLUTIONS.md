@@ -321,21 +321,25 @@ w dzienniku także po przywróceniu. Odbiorca sprawdza istniejące powiązania
 i wszystkie referencje z oryginalnego kontekstu. Powiązany klient oraz
 usuwanie wizyt, ogrodów lub innych członków wymagają dalszego adaptera.
 
-### Macierz akceptacyjna 5c2c
+### Obowiązująca macierz akceptacyjna 5c2c
 
-| Kryterium | Status |
-| --- | --- |
-| Własny PAUSE/RESUME/STOP w konflikcie | Wdrożone, lokalna gałąź i oryginalne sekundy |
-| Pełna grupa ze wspólnym korzeniem, CAS, rollback, replay i trwałe potwierdzenia | Wdrożone |
-| Dwie i trzy równoległe rozbieżne decyzje, suma nakładających się zakresów | Wdrożone dla obsługiwanych członków i udowodnionej bazy każdego z nich |
-| Historyczne applied oraz odzyskanie niezastosowanej starej grupy | Wdrożone dla kompletnego dowodu i obsługiwanych liniowych kontynuacji wizyty |
-| Jawne usunięcie lub przywrócenie niepowiązanego klienta | Wdrożone |
-| Zależne usunięcie obejmujące lokalne zdjęcia, dokumenty lub rozliczenia | Docelowa odmowa wykonywania kaskady przez ten adapter |
-| Brak dyspozycji, zmieniony dowód, nieaktualny token, cykl, limit rozmiaru | Docelowa odmowa zachowująca dane |
-| Równoległe zgodne migawki całych decyzji bez bieżącego konfliktu | Blokada do odrębnego rozstrzygnięcia tożsamości dowodów |
-| Późniejsze nieliniowe przejścia finansowe i usunięcia innych jednostek | Tymczasowa blokada do planu wszystkich zależności |
-| Niezależne korzenie oraz konta CSV | Uzgodnienie tożsamości w osobnym onboardingu, dotychczasowe blokady obowiązują |
-| Restore-review, pełne archiwum audytu, retencja | Późniejszy etap GM-011B |
-| Warstwa natywna, GUI, odbiór fizyczny i GM-011C | Poza tym checkpointem |
+Zakres wewnętrzny odpowiada recenzji 7113817035 i 7116160974 oraz kolejnym
+zaakceptowanym punktom PR #29. Historyczne sekcje powyżej opisują stan z tamtych
+checkpointów. Wyniki końcowego CI z dokładnym SHA są w opisie PR.
 
-Szczegóły sprawdzonych przebiegów, SHA i linki do logów są w opisie PR #29.
+| Kryterium | Status | Moduł | Weryfikacja | Ograniczenia, powód blokady i etap |
+| --- | --- | --- | --- | --- |
+| Własny PAUSE/RESUME/STOP przy obcej alternatywie | Wdrożone | time-branch-model, visits, AtomicRepository | time-branch-model.test, time-branches.test, sync-time-branches.spec | Obsługa własnego pomiaru. Obcy otwarty pomiar zostaje odrębny. |
+| Transakcyjny wynik finansowy i udowodnione źródła | Wdrożone | resolutions, finance, receiver | resolutions.test, sync-resolutions.spec | Zachowuje zatwierdzenia, stałe kwoty, odrębne UUID wpłat, historię czasu i oryginalne alternatywy. |
+| Pełna grupa, nakładanie zakresów i rozbieżne późniejsze decyzje | Wdrożone | group-plan, GroupVerifier | group-plan.test, time-branches.test, sync-time-branches.spec | Wymaga pełnego źródłowego zakresu i wspólnej bazy. |
+| Dwie i trzy zgodne równoległe decyzje, także z różnymi zakresami | Wdrożone | parallelGroupFront, group-plan v3, GroupVerifier | time-branches.test i Chromium equal group evidence | recordView nadal wskazuje value. UUID, zakresy i dowody pozostają odrębne. retain nie generuje zdarzeń. |
+| Zwykła późniejsza edycja i relay A↔B↔C | Wdrożone | causal, receiver, journal | time-branches.test, sync-time-branches.spec | Oryginalny autor, log i kolejność przyczynowa są zachowane. |
+| Historyczne applied, zaległe resolved i odzyskanie nieliniowej grupy | Wdrożone w scenariuszach 5c2c | previewSyncGroupRecovery, retainAt, receiver | time-branches.test i Chromium branches group evidence | Obsługuje równoległe korekty przez jawną intencję, późniejszą finansową decyzję i zwykłą kontynuację wizyty, nakładające się grupy i równoległe próby odzyskania. |
+| CAS, ponowienie, restart, quota, abort, podmiana dowodu | Wdrożone | AtomicRepository, GroupVerifier, receiver | resolutions.test, time-branches.test, restarty procesu w sync-time-branches.spec | Błąd nie zostawia częściowego Data, dowodu ani receipts. Limity rekonstrukcji dają trwałą bezpieczną odmowę. |
+| Wydane dokumenty, numery, PDF, zdjęcia, JPEG i SHA | Ochrona wdrożona | report-documents, report-apply, group-decision | sync-reports.spec, sync-resolutions.spec, sync-time-branches.spec | Docelowa odmowa modyfikacji wydanego dokumentu przez decyzję. Oryginał zachowany. |
+| Jawne usunięcie lub przywrócenie niepowiązanego klienta | Wdrożone | group-decision, basic | time-branches.test edit-delete group | Wspólny udowodniony korzeń i brak powiązań. Oryginalny tombstone zostaje w dzienniku. |
+| Kaskadowe usunięcie, LWW, deduplikacja płatności po kwocie | Docelowa odmowa | group-decision, basic, resolutions | time-branches.test linked group, resolutions.test | Chroni referencje, dokumenty, finanse i obie historie. Niezależne rekordy można nadal stosować. |
+| Niezależny korzeń i niepotwierdzony rachunek CSV | Docelowa odmowa bez dowodu | causal, group-plan, bank-identity | group-plan.test, time-branches.test, dotychczasowe testy bank | Ustalenie tożsamości należy do osobnego zatwierdzonego onboardingu. |
+| Zgodna kontynuacja wydatku wymagająca odtworzenia zwykłych finansowych mutacji po decyzji | Tymczasowa blokada | retainAt, group-decision | Kontrola typu i jawna odmowa w retainAt | Zgodny bieżący wydatek po kolejnej zwykłej edycji może nie mieć dostępnej ścieżki stosowania na odbiorcy. Minimalne rozwiązanie to walidowane przejścia adaptera finansowego w tej samej transakcji, bez obchodzenia bank-identity. |
+| Restore-review, pełne archiwum audytu, retencja | Późniejsze zadania GM-011B | journal, receiver | dotychczasowe testy restore-review | Dane v12 / IndexedDB v2. Kopia biznesowa nie zawiera całego audytu. |
+| Biznesowy LAN / GUI / fizyczny odbiór / synchronizacja zdjęć | Później według zaakceptowanego zakresu | transport GM-011A zachowany | regresja TLS/mTLS i platform | Macierz opisuje wewnętrzny adapter na trwałym IndexedDB, z danymi syntetycznymi. |

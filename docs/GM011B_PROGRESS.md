@@ -828,3 +828,12 @@ Towarzyszące późniejsze grupy nadal są niepodzielne. Pierwotne kroki
 zostają w dzienniku, a odbiorca stosuje wyłącznie brakujący wynik po
 walidacji. Testy obejmują równoległe próby odzyskania oraz późniejszą
 korektę po decyzji.
+
+### Domknięcie 5c2c / C — akceptacja
+
+dcc7241a przeszedł TypeScript i pełny zestaw sync. Nowe scenariusze rzeczywistego
+Chromium obejmują równoległe zgodne dowody i rozgałęzioną historię po dawnej
+niepełnej decyzji, z restartami procesu, quota, abort i ponowieniem. Pokrywają
+niezmienny lokalny JPEG, wydany raport oraz oryginalną wpłatę. Aktualna
+macierz w RESOLUTIONS wskazuje moduł, test i klasyfikację przypadku.
+Końcowe wyniki CI z dokładnym SHA zostaną odnotowane w opisie PR #29.

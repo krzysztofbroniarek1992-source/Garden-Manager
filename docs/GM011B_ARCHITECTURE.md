@@ -265,3 +265,14 @@ UUID finansowego dowodu. Niski poziom przyczynowości wymaga tego historycznego
 konfliktu. Adapter odbiorcy osobno weryfikuje pełną grupę i wynik. Jawne
 retain może zachować liniową kontynuację wizyty sprawdzoną adapterem wizyt.
 Sekwencja próbna odbywa się w odłączonych danych przed wspólną transakcją.
+
+## Dowody v3 z równoległą zgodną wartością
+
+Causal parallelGroupFront wyznacza maksymalne operacje grupowe dla rekordu.
+Świadoma decyzja v3 może objąć taki front przy recordView value. Oferta planu
+obejmuje wszystkie źródłowe grupy i ich zależności. Weryfikator wylicza wynik
+ponownie i sprawdza jego pełną listę. Nie zmieniono znaczenia v1 ani v2.
+Rekonstrukcja przy odzyskaniu historycznym wybiera tylko ścieżkę do dokładnej
+udowodnionej wartości. Przy dwóch rozbieżnych wynikach wymagana jest jawna
+dyspozycja. Data v12, dziennik, receiver i receipts nadal zapisują się atomowo
+w istniejącym IndexedDB v2.
