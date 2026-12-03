@@ -851,3 +851,12 @@ pełnego zakresu oryginalnej operacji i dokładnej historii przed i po zmianie.
 Ponowienie zachowuje wcześniejsze applied i nie importuje wyciągu ponownie.
 Macierz w GM011B_RESOLUTIONS.md obejmuje zachowanie tych warunków oraz
 atomową odmowę. Dokładne wyniki końcowego SHA są w opisie PR #29.
+
+## Punkt 6 — onboarding, checkpoint A
+
+Po zaakceptowanym 5c2c etap onboardingowy oznaczono jako punkt 6. Pierwszy
+checkpoint dodaje spójny podgląd A–F, rozróżnienie danych i ich pochodzenia
+oraz lokalny marker nowych przywróceń JSON/ZIP. Podgląd nie przyjmuje danych
+do kanonicznego stanu. Macierz i dokładny zakres znajdują się w
+GM011B_ONBOARDING.md. Do następnego checkpointu należą atomowy zapis wybranych
+operacji pustej/wspólnej bazy i trwały dowód onboardingu.

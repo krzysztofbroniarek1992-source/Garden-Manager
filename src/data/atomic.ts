@@ -1,3 +1,4 @@
+import { BUSINESS_RESTORE_MARKER, makeOnboardingOffer, previewOnboarding, type OnboardingBinding, type OnboardingDevice, type OnboardingOffer, type OnboardingProvenance } from "../sync/onboarding";
 import type { GroupDecisionRequest } from "../sync/group-decision";
 import { decideGroupConflict, previewGroupConflict, previewGroupRecovery } from "../sync/receiver";
 import type { FinancialDecisionRequest } from "../sync/resolution-model";
@@ -254,6 +255,7 @@ export class AtomicRepository {
             data,
           };
           objectStore.put(next, "current");
+          if (restored) objectStore.put(true, BUSINESS_RESTORE_MARKER);
           captureInTransaction(journal, state.data, data, state.revision, next.revision, restored, abort);
           this.checkReportWritesInTransaction(journal,data,reportWrites,abort);
           return { state: next, value };
@@ -404,6 +406,42 @@ export class AtomicRepository {
       tx.onerror = () => {};
     });
   }
+  /** One read transaction pins Data, journal, receiver and observed restores.
+   * Digests are computed after the read completes and are bound to its revisions. */
+  async captureSyncOnboarding(device: OnboardingDevice, provenance: OnboardingProvenance = "local") {
+    const snapshot = await this.transaction("readonly", (state, stateStore, abort, sync) => {
+      const value = { data: state.data, stateRevision: state.revision, receiverRevision: 0,
+        journal: null as JournalState | null, device: structuredClone(device), provenance };
+      const restore = stateStore.get(BUSINESS_RESTORE_MARKER);
+      restore.onsuccess = () => {
+        if (restore.result === true) value.provenance = "business-copy";
+      };
+      if (sync) {
+        const journal = sync.get(JOURNAL_KEY), receiver = sync.get(RECEIVER_KEY);
+        receiver.onsuccess = () => {
+          try {
+            if (journal.result !== undefined) {
+              validateJournal(journal.result);
+              value.journal = journal.result;
+            }
+            if (receiver.result !== undefined) {
+              validateReceiver(receiver.result, journal.result);
+              value.receiverRevision = receiver.result.revision;
+            }
+          } catch (error) { abort(error); }
+        };
+      }
+      return { state, value };
+    });
+    return makeOnboardingOffer(snapshot.value);
+  }
+
+  async previewSyncOnboarding(device: OnboardingDevice, peer: OnboardingOffer,
+    authenticatedPeer: OnboardingDevice, prior?: OnboardingBinding, provenance: OnboardingProvenance = "local") {
+    const remote = structuredClone(peer), identity = structuredClone(authenticatedPeer), binding = structuredClone(prior);
+    return previewOnboarding(await this.captureSyncOnboarding(device, provenance), remote, identity, binding);
+  }
+
   /** Internal controlled receiver API, deliberately absent from IPC and LAN.
    * Every returned result has crossed IDB oncomplete, never just request.success. */
   private async syncTransition<T>(transform: (context: ReceiverContext) => T): Promise<T> {
