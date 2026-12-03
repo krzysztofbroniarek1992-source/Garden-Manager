@@ -24,6 +24,25 @@ const audit=(id:string,profileId:string):ExpenseImport=>({
 });
 const probe=():ExpenseData=>({expenses:[],expenseCategories:[cat("validation-only")],expenseProfiles:[],expenseRules:[],expenseImports:[]});
 export const csvExpense=(v:Json)=>obj(v) && v.source==="csv";
+/** Recovery may replay only an existing record from the same bank row. */
+export function existingCsvTransition(change: Mutation) {
+  if (!csvExpense(change.before) || !csvExpense(change.after)) return false;
+  const before = change.before as unknown as Expense;
+  const after = change.after as unknown as Expense;
+  return !!before.origin && !!after.origin && before.id === after.id &&
+    before.direction === after.direction && same(before.origin, after.origin);
+}
+
+/** An independent prior import can be a prerequisite, never a recovered write.
+ * Keep mixed operations in their original group. */
+export function standaloneCsvImport(operation: Operation) {
+  return !operation.resolution &&
+    operation.changes.some(change => keyParts(change.key).kind === "expenseImports" && change.after !== null) &&
+    operation.changes.every(change => change.before === null && change.after !== null &&
+      (keyParts(change.key).kind === "expenseImports" ||
+        keyParts(change.key).kind === "expenses" && csvExpense(change.after)));
+}
+
 export function bankMutation(c:Mutation) {
   return ["expenseProfiles","expenseRules","expenseImports"].includes(keyParts(c.key).kind) ||
     keyParts(c.key).kind==="expenses" && (csvExpense(c.before)||csvExpense(c.after));

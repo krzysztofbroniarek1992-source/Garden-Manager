@@ -1,6 +1,6 @@
 import { timeBranch } from "./time-branch-model";
 import { keyParts } from "./basic";
-import { bankParents } from "./bank";
+import { bankParents, existingCsvTransition, standaloneCsvImport } from "./bank";
 import { canonical, covers, dominates, dotId, join, parallelGroupFront, recordMutations, recordView, same } from "./causal";
 import { SyncError, syncLimits, type Json, type Mutation, type Operation, type ReplicaLog, type Vector } from "./model";
 import { coherentRecordBase, isDecisionKey } from "./resolution-model";
@@ -16,7 +16,7 @@ function object(value: Json | undefined): value is Record<string, Json> {
 
 /** References used by the existing basic, visit and bank adapters. Inspect
  * both sides so a removal or retargeting cannot hide the previous dependency. */
-function parents(change: Mutation): string[] {
+export function groupParents(change: Mutation): string[] {
   const { kind } = keyParts(change.key);
   const keys = new Set<string>();
   const add = (collection: string, id: Json | undefined) => {
@@ -64,13 +64,13 @@ function parents(change: Mutation): string[] {
  * Writes after the cut expand all overlapping groups. References whose writes
  * are entirely in the cut are prerequisites, not records to overwrite. */
 export function planResolutionGroup(log: ReplicaLog, seed: string, at: Vector = log.known,
-  version: 1 | 2 | 3 = 1, expand?: (operation: Operation) => readonly Operation[],
+  version: 1 | 2 | 3 | 4 = 1, expand?: (operation: Operation) => readonly Operation[],
   anchor?: { id: string; context: Vector }) {
   if (!dominates(log.known, at)) throw new SyncError("PRECONDITION", "Brak historii planu grupy.");
   if (anchor && (version === 1 || !dominates(at, anchor.context)))
     throw new SyncError("PRECONDITION", "Historyczny konflikt jest poza kontekstem decyzji.");
   const frontier = recordView(log, seed, anchor?.context ?? at);
-  const parallel = version === 3 && !anchor && frontier.status === "value"
+  const parallel = version >= 3 && !anchor && frontier.status === "value"
     ? parallelGroupFront(log, seed, at) : [];
   if (frontier.status !== "conflict" && parallel.length < 2)
     throw new SyncError("PRECONDITION", "Rekord nie ma konfliktu lub równoległych dowodów w tym kontekście.");
@@ -110,13 +110,21 @@ export function planResolutionGroup(log: ReplicaLog, seed: string, at: Vector = 
   }
   const targets = new Set([seed]);
   const prerequisites = new Set<string>();
+  const bankPrerequisites = new Set<string>();
   const references = new Map<string, Set<string>>();
   const groups = new Map<string, Operation>();
   const evidence = new Map<string, Operation>();
-  const recordReference = (key: string, parent: string) => {
+  const recordReference = (key: string, parent: string, bankReadOnly = false) => {
     const related = references.get(key) ?? new Set<string>();
     related.add(parent);
     references.set(key, related);
+    if (bankReadOnly) {
+      // The bank replay proves the exact source version and applied origin.
+      // An original import is read-only even when newer than the seed's cut.
+      bankPrerequisites.add(parent);
+      prerequisites.add(parent);
+      return;
+    }
     const before = recordView(log, parent, cut);
     const current = recordView(log, parent, at);
     // Identical independent parent snapshots are only read dependencies.
@@ -135,7 +143,7 @@ export function planResolutionGroup(log: ReplicaLog, seed: string, at: Vector = 
       visited.add(key);
       if (!targets.has(key)) {
         const current = recordView(log, key, cut);
-        for (const parent of parents({ key, before: null, after: current.value })) {
+        for (const parent of groupParents({ key, before: null, after: current.value })) {
           recordReference(key, parent);
           if (!visited.has(parent)) queue.add(parent);
         }
@@ -151,7 +159,7 @@ export function planResolutionGroup(log: ReplicaLog, seed: string, at: Vector = 
           targets.add(change.key);
           if (!visited.has(change.key)) queue.add(change.key);
         }
-        for (const parent of parents(row.change)) {
+        for (const parent of groupParents(row.change)) {
           recordReference(key, parent);
           if (!visited.has(parent)) queue.add(parent);
         }
@@ -182,8 +190,8 @@ export function planResolutionGroup(log: ReplicaLog, seed: string, at: Vector = 
     };
     for (const operation of parallel) enqueueOperation(operation);
     const reference = (row: Mutation) => {
-      for (const parent of parents(row)) {
-        recordReference(row.key, parent);
+      for (const parent of groupParents(row)) {
+        recordReference(row.key, parent, version === 4 && existingCsvTransition(row));
         enqueue(parent);
       }
     };
@@ -212,11 +220,16 @@ export function planResolutionGroup(log: ReplicaLog, seed: string, at: Vector = 
       const member = targets.has(key);
       visited.set(key, member ? "member" : "dependency");
       if (!member) {
+        // The import's immutable row and profile are verified by the bank
+        // adapter. Do not promote its other, untouched rows to group writes.
+        if (bankPrerequisites.has(key)) continue;
         reference({ key, before: null, after: recordView(log, key, cut).value });
         continue;
       }
       for (const row of writes.get(key) ?? []) {
-        if (!covers(cut, row.operation)) enqueueOperation(row.operation);
+        if (!covers(cut, row.operation) &&
+            !(version === 4 && key.startsWith("expenses/") && standaloneCsvImport(row.operation)))
+          enqueueOperation(row.operation);
       }
     }
   }
@@ -239,7 +252,7 @@ export function planResolutionGroup(log: ReplicaLog, seed: string, at: Vector = 
   });
   const sortedOperations = (rows: Map<string, Operation>) => [...rows.keys()].sort().map(id => rows.get(id)!);
   const dependencies = [...prerequisites].filter(key => !targets.has(key)).sort().map(key => ({
-    key, view: recordView(log, key, cut),
+    key, view: recordView(log, key, bankPrerequisites.has(key) ? at : cut),
   }));
   return {
     seed, context: structuredClone(at), cut,

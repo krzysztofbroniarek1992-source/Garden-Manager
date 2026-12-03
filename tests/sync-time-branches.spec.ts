@@ -403,7 +403,7 @@ test.describe("whole group decisions in persistent Chromium databases", () => {
   });
 });
 
-for (const mode of ["parallel", "recovery", "equal", "branches"] as const) {
+for (const mode of ["parallel", "recovery", "equal", "branches", "csv"] as const) {
   test("reconstructs " + mode + " group evidence across Chromium process restarts", async ({ baseURL }) => {
     test.setTimeout(180000);
     const dir = await mkdtemp(path.join(tmpdir(), "gm-group-review-"));
@@ -417,6 +417,39 @@ for (const mode of ["parallel", "recovery", "equal", "branches"] as const) {
         const issued = await rig.timeBase();
         const photo = await rig.pixel("A");
         const jpegSha = await rig.hash((await A.assets.get(photo.assetId)).image);
+        let csv: { expense: any; prefix: any; profile: any; imported: any } | null = null;
+        if (mode === "csv") {
+          const expenses = "/src/expenses/model.ts";
+          const { defaultOptions, reviewRows, rulesKey } = await import(expenses);
+          const options = defaultOptions();
+          options.mapping = { ...options.mapping, date: 0, amount: 1, counterparty: 2, description: 3, transactionId: 4 };
+          await A.repo.command((store: any) => {
+            store.saveExpenseCategory({
+              id: "csv-review-category", name: "Synthetic category", archived: false,
+              revision: 1, createdAt: 0, updatedAt: 0,
+            }, null);
+            store.saveExpenseProfile({
+              id: "csv-review-profile", name: "Synthetic profile", headers: ["date", "amount", "party", "description", "id"],
+              options, archived: false, revision: 1, createdAt: 0, updatedAt: 0,
+            }, null);
+          });
+          const input = await rig.data("A");
+          const profile = input.expenseProfiles[0], statementKey = "a".repeat(64);
+          const rows = reviewRows(input, profile.id, statementKey, [{
+            line: 2, error: "", row: { line: 2, date: "2026-11-23", signedCents: -12345,
+              counterparty: "Synthetic vendor", description: "Synthetic statement",
+              transactionId: "csv-review-original", occurrence: 1 },
+          }]);
+          await A.repo.command((store: any) => store.importExpenses({
+            id: "csv-review-import", profile, rulesKey: rulesKey(input), statementKey, fileHash: "b".repeat(64),
+            filename: "synthetic.csv", requestKey: "c".repeat(64),
+            rows: rows.map((row: any) => ({ ...row, selected: true, status: "approved", categoryId: "expense-category-0" })),
+          }));
+          const imported = await rig.data("A");
+          csv = { expense: null, prefix: imported.expenses[0], profile: imported.expenseProfiles[0],
+            imported: imported.expenseImports[0] };
+          await rig.send("A", "B"); await rig.send("B", "C");
+        }
         const client = { id: "history-review", name: "Synthetic history review", phone: "", email: "", notes: "" };
         const key = "visits/timer-visit";
         await A.repo.command((store: any) => { store.startTimer("timer-visit"); store.saveClient(client, null); }, () => 1000);
@@ -503,15 +536,24 @@ for (const mode of ["parallel", "recovery", "equal", "branches"] as const) {
             await rig.send("A", "B"); await rig.send("C", "B");
             outcome = { ...request(await B.repo.previewSyncGroupRecovery(legacy.id), member(left.id, 6700)), recovery: legacy.id };
           } else {
-            await A.repo.command((store: any) => store.correctJobTime("timer-visit", 6200, 6000), () => 9000);
+            const prefix = csv?.prefix;
+            await A.repo.command((store: any) => {
+              store.correctJobTime("timer-visit", 6200, 6000);
+              if (prefix) store.saveExpense({ ...prefix, categoryId: "csv-review-category" }, prefix);
+            }, () => 9000);
             await rig.send("A", "B");
             outcome = { ...request(await B.repo.previewSyncGroupRecovery(legacy.id), { key, kind: "retain" }), recovery: legacy.id };
+            if (csv) {
+              csv.expense = (await rig.data("A")).expenses.find((expense: any) => expense.id === prefix.id);
+              outcome.members.push({ key: "expenses/" + encodeURIComponent(prefix.id), kind: "retain" });
+            }
           }
         }
         const before = await rig.state(target);
         await rig.close();
-        return { issued, photo, jpegSha, expectedClient, expectedHistory, outcome, earlier, target, original, before, key };
+        return { issued, photo, jpegSha, expectedClient, expectedHistory, outcome, earlier, target, original, before, key, csv };
       }, mode);
+      if (prepared.csv) expect(prepared.before.state.data.expenses).toEqual([prepared.csv.prefix]);
       for (const id of prepared.earlier) {
         expect(prepared.before.receiver.receipts.find((r: any) => r.operation.id === id)?.appliedRevision).toBeNull();
       }
@@ -573,8 +615,15 @@ for (const mode of ["parallel", "recovery", "equal", "branches"] as const) {
       for (const state of final.states) {
         const { data } = state.state;
         const job = data.jobs.find((job: any) => job.id === "timer-visit");
-        expect(job.seconds).toBe({ parallel: 6300, recovery: 6200, equal: 3606, branches: 6700 }[mode]);
+        expect(job.seconds).toBe({ parallel: 6300, recovery: 6200, equal: 3606, branches: 6700, csv: 6200 }[mode]);
         if (prepared.expectedHistory) expect(job.timeHistory).toEqual(prepared.expectedHistory);
+        if (prepared.csv) {
+          expect(data.expenses).toEqual([prepared.csv.expense]);
+          expect(data.expenseImports).toEqual([prepared.csv.imported]);
+          expect(data.expenseProfiles).toEqual([prepared.csv.profile]);
+          expect(data.expenses[0].origin).toEqual(prepared.csv.prefix.origin);
+          expect(data.expenses[0].amountCents).toBe(12345);
+        }
         expect(data.clients.filter((client: any) => client.id === prepared.expectedClient.id)).toEqual([prepared.expectedClient]);
         expect(data.jobs.find((job: any) => job.id === "visit").reports).toEqual([prepared.issued.record]);
         expect(data.payments.filter((payment: any) => payment.id === "active-payment")).toHaveLength(1);

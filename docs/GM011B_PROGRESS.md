@@ -842,3 +842,12 @@ Ostatni przegląd zakresu doprecyzował późniejszy ręczny wydatek należący
 do grupy. Zgodny wynik jest odtwarzany przez dotychczasowe applyFinance
 z oryginalnego zapisu. Test obejmuje utworzenie i późniejszą zmianę kwoty
 w zachowanej grupie. Ścieżka nie przejmuje rekordów CSV ani ich tożsamości.
+
+### 5c2c — końcowa kontynuacja wydatku CSV w odzyskiwanej grupie
+
+Dowód grupowy v4 korzysta z istniejącego adaptera bankowego do odtworzenia
+późniejszej edycji wydatku. Wymaga wspólnego, zastosowanego źródła importu,
+pełnego zakresu oryginalnej operacji i dokładnej historii przed i po zmianie.
+Ponowienie zachowuje wcześniejsze applied i nie importuje wyciągu ponownie.
+Macierz w GM011B_RESOLUTIONS.md obejmuje zachowanie tych warunków oraz
+atomową odmowę. Dokładne wyniki końcowego SHA są w opisie PR #29.

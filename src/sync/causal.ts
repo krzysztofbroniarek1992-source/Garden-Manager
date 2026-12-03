@@ -210,7 +210,7 @@ export function parallelGroupFront(log: ReplicaLog, key: string, context: Vector
 function hasHistoricalGroupConflict(log: ReplicaLog, operation: Operation) {
   const change = operation.changes.find(c => c.key === "groupDecisions/" + operation.id);
   const proof = change?.after;
-  if (change?.before !== null || !plain(proof) || (proof.version !== 2 && proof.version !== 3) ||
+  if (change?.before !== null || !plain(proof) || (proof.version !== 2 && proof.version !== 3 && proof.version !== 4) ||
       proof.id !== operation.id || !identity(proof.recovery) || typeof proof.seed !== "string" ||
       !operation.changes.some(c => c.key === proof.seed)) return false;
   const prior = log.operations.find(source => source.id === proof.recovery && covers(operation.context, source));
@@ -223,7 +223,7 @@ function hasHistoricalGroupConflict(log: ReplicaLog, operation: Operation) {
 function hasParallelGroupHistory(log: ReplicaLog, operation: Operation) {
   const change = operation.changes.find(c => c.key === "groupDecisions/" + operation.id);
   const proof = change?.after;
-  if (change?.before !== null || !plain(proof) || proof.version !== 3 ||
+  if (change?.before !== null || !plain(proof) || (proof.version !== 3 && proof.version !== 4) ||
       proof.id !== operation.id || typeof proof.seed !== "string" ||
       !Array.isArray(proof.parallel) || !operation.changes.some(c => c.key === proof.seed)) return false;
   const front = parallelGroupFront(log, proof.seed, operation.context);

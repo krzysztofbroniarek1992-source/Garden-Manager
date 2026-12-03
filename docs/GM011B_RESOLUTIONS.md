@@ -340,6 +340,19 @@ checkpointów. Wyniki końcowego CI z dokładnym SHA są w opisie PR.
 | Jawne usunięcie lub przywrócenie niepowiązanego klienta | Wdrożone | group-decision, basic | time-branches.test edit-delete group | Wspólny udowodniony korzeń i brak powiązań. Oryginalny tombstone zostaje w dzienniku. |
 | Kaskadowe usunięcie, LWW, deduplikacja płatności po kwocie | Docelowa odmowa | group-decision, basic, resolutions | time-branches.test linked group, resolutions.test | Chroni referencje, dokumenty, finanse i obie historie. Niezależne rekordy można nadal stosować. |
 | Niezależny korzeń i niepotwierdzony rachunek CSV | Docelowa odmowa bez dowodu | causal, group-plan, bank-identity | group-plan.test, time-branches.test, dotychczasowe testy bank | Ustalenie tożsamości należy do osobnego zatwierdzonego onboardingu. |
-| Zgodna kontynuacja ręcznego wydatku po decyzji | Wdrożone | retainAt, applyFinance | time-branches.test later-decision | Dokładne przejścia istniejącego adaptera. Zmiany pochodzenia i zwykłe mutacje CSV w tej ścieżce pozostają zablokowane. |
+| Zgodna kontynuacja ręcznego wydatku po decyzji | Wdrożone | retainAt, applyFinance | time-branches.test later-decision | Dokładne przejścia istniejącego adaptera. Zmiana pochodzenia pozostaje zablokowana. |
+| Późniejsza edycja istniejącego wydatku CSV w odzyskiwanej grupie | Wdrożone w dowodzie v4 | group-plan, retainAt, applyFinance, applyBank | time-branches.test CSV recovery i Chromium csv group evidence | Wymaga tego samego wcześniej zastosowanego importu, zgodnego profilu, wiersza, kategorii i pełnego źródła. Nie odtwarza importów. |
 | Restore-review, pełne archiwum audytu, retencja | Późniejsze zadania GM-011B | journal, receiver | dotychczasowe testy restore-review | Dane v12 / IndexedDB v2. Kopia biznesowa nie zawiera całego audytu. |
 | Biznesowy LAN / GUI / fizyczny odbiór / synchronizacja zdjęć | Później według zaakceptowanego zakresu | transport GM-011A zachowany | regresja TLS/mTLS i platform | Macierz opisuje wewnętrzny adapter na trwałym IndexedDB, z danymi syntetycznymi. |
+
+### Zweryfikowana kontynuacja CSV w dowodzie v4
+
+Wersja 4 obejmuje późniejszą zwykłą edycję istniejącego wydatku CSV, jeśli
+oryginalny import i jego wydatek powstały w tej samej operacji i mają to samo
+źródło na odbiorcy. Profil i import są zależnościami tylko do odczytu. Plan
+obejmuje wszystkie zapisy późniejszej operacji. Weryfikacja sprawdza źródłowe
+before/after, rewizje, wszystkie kategorie jego historii i wiersz importu
+za pomocą istniejącego adaptera bankowego. Odbiorca zachowuje zgodny,
+zastosowany prefiks i wykonuje jedynie brakujące przejścia. Zapis całej grupy
+oraz aktualizacja dziennika i potwierdzeń odbywają się w jednej transakcji.
+Odczyt dowodów v1–v3 zachowuje wcześniejszą interpretację.

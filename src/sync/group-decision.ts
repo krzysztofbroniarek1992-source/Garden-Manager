@@ -1,9 +1,11 @@
 import type { Data } from "../domain";
+import type { Expense } from "../expenses/model";
+import { applyBank, bankEligibility, bankParents, csvExpense, existingCsvTransition, standaloneCsvImport } from "./bank";
 import { validateData } from "../data/repository";
 import { ApplyBlocked, applyBasic, basicKinds, eligibility, keyParts } from "./basic";
 import { canonical, covers, dotId, recordView, same } from "./causal";
 import { applyFinance, validateFinanceValue } from "./finance";
-import { groupBusinessWrites, groupDecisionKey, isGroupDecisionKey, planResolutionGroup } from "./group-plan";
+import { groupBusinessWrites, groupDecisionKey, groupParents, isGroupDecisionKey, planResolutionGroup } from "./group-plan";
 import { SyncError, syncLimits, type Json, type Mutation, type Operation, type ReplicaLog } from "./model";
 import { businessRecords } from "./records";
 import { coherentRecordBase, financialSources, validateFinancialIntent, verifyFinancialEvidence, type FinancialEvidence, type FinancialIntent } from "./resolution-model";
@@ -25,7 +27,7 @@ export interface GroupDecisionRequest {
   recovery?: string;
 }
 interface GroupEvidence {
-  version: 1 | 2 | 3;
+  version: 1 | 2 | 3 | 4;
   id: string;
   seed: string;
   token: string;
@@ -84,11 +86,11 @@ export function validateGroupEvidence(value: unknown): asserts value is GroupEvi
   const parallel = value && typeof value === "object" && Object.hasOwn(value, "parallel");
   exact(value, ["version", "id", "seed", "token", "rationale", "at", "members", "sources",
     ...(recovery ? ["recovery"] : []), ...(parallel ? ["parallel"] : [])]);
-  if (![1, 2, 3].includes(value.version as number) || !id(value.id) || !text(value.seed, syncLimits.key) || !text(value.token, 8192) ||
+  if (![1, 2, 3, 4].includes(value.version as number) || !id(value.id) || !text(value.seed, syncLimits.key) || !text(value.token, 8192) ||
     !integer(value.at) || !text(value.rationale, 2000) || !Array.isArray(value.sources) ||
     value.sources.length > syncLimits.operations || !value.sources.every(id) ||
     new Set(value.sources).size !== value.sources.length || recovery && (value.version === 1 || !id(value.recovery)) ||
-    parallel && (value.version !== 3 || recovery || !Array.isArray(value.parallel) ||
+    parallel && ((value.version !== 3 && value.version !== 4) || recovery || !Array.isArray(value.parallel) ||
       value.parallel.length < 2 || value.parallel.length > 128 || !value.parallel.every(id) ||
       new Set(value.parallel).size !== value.parallel.length)) invalid("Nieprawidłowy dowód grupy.");
   validateMembers(value.members);
@@ -165,7 +167,7 @@ function requireUnlinkedSource(log: ReplicaLog, scope: GroupScope, id: string) {
 interface FinancialMaterialization {
   anchor: Json;
   evidence?: FinancialEvidence;
-  steps: { change: Mutation; expenseSource?: Operation }[];
+  steps: { change: Mutation; expenseSource?: Operation; csv?: CsvReplayProof }[];
 }
 
 const fromEvidence = (evidence: FinancialEvidence, steps: Mutation[] = []): FinancialMaterialization =>
@@ -174,6 +176,49 @@ const fromEvidence = (evidence: FinancialEvidence, steps: Mutation[] = []): Fina
 function manualExpense(value: Json) {
   return value !== null && typeof value === "object" && !Array.isArray(value) &&
     value.source === "manual" && value.direction === "outgoing" && value.origin === null;
+}
+
+interface CsvReplayProof {
+  roots: { key: string; operationId: string }[];
+  parents: { key: string; value: Json }[];
+}
+
+function csvCreation(log: ReplicaLog, key: string, context = log.known) {
+  const sources = log.operations.filter(operation => covers(context, operation) && !operation.resolution &&
+    operation.changes.some(change => change.key === key && change.before === null && change.after !== null));
+  if (sources.length !== 1)
+    throw new ApplyBlocked("dependency", "CSV_PROFILE_SCOPE: Brak jednoznacznego źródła rekordu CSV " + key);
+  return sources[0];
+}
+
+/** Pin the exact parent versions and the unique origin of the imported row.
+ * The bank adapter validates the actual import link and decision history when
+ * applying the group. A profile name or equal independently-created snapshot
+ * never proves that the original import was applied on the receiver. */
+function csvReplayProof(log: ReplicaLog, scope: GroupScope, operation: Operation, change: Mutation): CsvReplayProof {
+  if (!existingCsvTransition(change)) blocked("CSV_HISTORY: Zmiana utraciłaby tożsamość transakcji.");
+  bankEligibility(operation);
+  const expense = change.after as unknown as Expense;
+  const bankKeys = bankParents(change);
+  const roots = [change.key, ...bankKeys].map(key => {
+    const source = csvCreation(log, key, operation.context);
+    return { key, operationId: source.id };
+  });
+  const origin = csvCreation(log, change.key, operation.context);
+  const original = origin.changes.find(row => row.key === change.key)!.after as unknown as Expense;
+  const importKey = "expenseImports/" + encodeURIComponent(expense.origin!.importId);
+  if (!standaloneCsvImport(origin) || roots.find(root => root.key === importKey)?.operationId !== origin.id ||
+      !same(original.origin, expense.origin))
+    blocked("CSV_LINK: Brak oryginalnego wydatku i importu w tej samej operacji.");
+  const parents = groupParents(change).map(key => {
+    const parent = recordView(log, key, operation.context);
+    const dependency = scope.dependencies.find(item => item.key === key);
+    if (!dependency || parent.status !== "value" || dependency.view.status !== "value" ||
+        !same(parent.value, dependency.view.value))
+      throw new ApplyBlocked("dependency", "CSV_DEPENDENCY: Brak zgodnej wersji źródłowej " + key);
+    return { key, value: parent.value };
+  });
+  return { roots, parents };
 }
 
 function outcomes(data: Data, log: ReplicaLog, scope: GroupScope, proof: GroupEvidence, verifier: GroupVerifier) {
@@ -197,8 +242,8 @@ function outcomes(data: Data, log: ReplicaLog, scope: GroupScope, proof: GroupEv
         const prior = record.view.heads.map(head => verifier.verifiedFinancial(known.get(dotId(head))!, record.key))
           .find(e => e && same(e.result, record.view.value));
         let replay = prior?.materialization;
-        if (!replay && proof.version === 3 && (scope.recovery || scope.parallel.length)) {
-          replay = verifier.retainAt(scope, record.key);
+        if (!replay && proof.version >= 3 && (scope.recovery || scope.parallel.length)) {
+          replay = verifier.retainAt(scope, record.key, proof.version === 4);
         }
         if (!replay && scope.recovery && record.key === scope.seed) {
           const anchor = verifier.recoveryEvidence(scope.recovery, scope.context);
@@ -282,12 +327,12 @@ class GroupVerifier {
 
   constructor(private data: Data, private log: ReplicaLog) {}
 
-  plan(seed: string, context = this.log.known, version: 1 | 2 | 3 = 3, recovery?: string): GroupScope {
+  plan(seed: string, context = this.log.known, version: 1 | 2 | 3 | 4 = 4, recovery?: string): GroupScope {
     const expand = (operation: Operation) => hasGroupDecision(operation) ? this.verify(operation).scope.sources : [];
     if (!recovery) return planResolutionGroup(this.log, seed, context, version, expand);
     const anchor = this.recoveryEvidence(recovery, context);
     if (seed !== anchor.evidence.key) return invalid("Historyczna decyzja dotyczy innego rekordu.");
-    const original = planResolutionGroup(this.log, seed, anchor.operation.context, 2, expand);
+    const original = planResolutionGroup(this.log, seed, anchor.operation.context, version === 4 ? 4 : 2, expand);
     if (!original.groups.length || original.records.length < 2)
       return invalid("Dawna decyzja nie pomijała niepodzielnej grupy.");
     if (this.log.operations.some(operation => covers(context, operation) && hasGroupDecision(operation) &&
@@ -311,7 +356,7 @@ class GroupVerifier {
   /** Follow an exact, causally proven financial result to its already
    * verified decision or a stable visit boundary. Equal tips are replay
    * alternatives only. They are not collapsed in the audit. */
-  retainAt(scope: GroupScope, key: string): FinancialMaterialization {
+  retainAt(scope: GroupScope, key: string, allowCsv: boolean): FinancialMaterialization {
     const view = recordView(this.log, key, scope.context);
     const boundary = recordView(this.log, key, scope.cut);
     const sources = new Set(scope.sources.map(source => source.id));
@@ -338,6 +383,8 @@ class GroupVerifier {
       const change = groupBusinessWrites(operation).find(item => item.key === key);
       if (!change || change.after === null) return undefined;
       if (!sources.has(operation.id)) {
+        if (allowCsv && !legacy && change.before === null && csvExpense(change.after) && standaloneCsvImport(operation))
+          return { anchor: change.after, steps: [] };
         return !legacy && covers(scope.cut, operation) && boundary.status === "value" && same(change.after, boundary.value)
           ? { anchor: boundary.value, steps: [] } : undefined;
       }
@@ -351,8 +398,10 @@ class GroupVerifier {
       if (operation.resolution) return undefined;
       const manual = key.startsWith("expenses/") && manualExpense(change.after) &&
         (change.before === null || manualExpense(change.before));
-      if (!key.startsWith("visits/") && !manual) return undefined;
-      const step = { change, ...(manual ? { expenseSource: operation } : {}) };
+      const csv = allowCsv && key.startsWith("expenses/") && (csvExpense(change.before) || csvExpense(change.after))
+        ? csvReplayProof(this.log, scope, operation, change) : undefined;
+      if (!key.startsWith("visits/") && !manual && !csv) return undefined;
+      const step = { change, ...(manual || csv ? { expenseSource: operation } : {}), ...(csv ? { csv } : {}) };
       const before = recordView(this.log, key, operation.context);
       if (before.status === "conflict" || !same(change.before, before.value)) return undefined;
       if (before.status === "missing" && !legacy) return { anchor: null, steps: [step] };
@@ -406,16 +455,16 @@ class GroupVerifier {
 }
 
 export function previewGroupScope(data: Data, log: ReplicaLog, seed: string, recovery?: string) {
-  return new GroupVerifier(data, log).plan(seed, log.known, 3, recovery);
+  return new GroupVerifier(data, log).plan(seed, log.known, 4, recovery);
 }
 export function previewRecoveryScope(data: Data, log: ReplicaLog, id: string) {
   const verifier = new GroupVerifier(data, log);
-  return verifier.plan(verifier.recoveryEvidence(id).evidence.key, log.known, 3, id);
+  return verifier.plan(verifier.recoveryEvidence(id).evidence.key, log.known, 4, id);
 }
 
 export function buildGroupChanges(data: Data, log: ReplicaLog, request: GroupDecisionRequest, scope: GroupScope, at: number) {
   const proof: GroupEvidence = {
-    version: 3, id: request.id, seed: scope.seed, token: scope.token, rationale: request.rationale, at,
+    version: 4, id: request.id, seed: scope.seed, token: scope.token, rationale: request.rationale, at,
     members: [...request.members].sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0),
     sources: scope.sources.map(operation => operation.id),
     ...(scope.recovery ? { recovery: scope.recovery } : {}),
@@ -463,12 +512,28 @@ export function applyGroupDecision(data: Data, log: ReplicaLog, materialized: Re
   }
   const basic = new Map(changes.filter(change => !financial.has(change.key)).map(change => [change.key, change.after]));
   let next = basic.size ? applyBasic(data, basic) : data;
+  const appliedOrigins = new Set(materialized.operations.map(operation => operation.id));
   for (const [key, replay] of financial) {
+    // Includes already-applied prefixes and an entirely retained record.
+    // Run the established bank adapter on detached data to recheck the link,
+    // revision and audit. Only missing steps can change the final candidate.
+    for (const step of replay.steps) {
+      if (!step.csv) continue;
+      for (const root of step.csv.roots) {
+        if (csvCreation(log, root.key).id !== root.operationId || !appliedOrigins.has(root.operationId))
+          throw new ApplyBlocked("dependency", "CSV_PROFILE_SCOPE: Nie zastosowano tego samego źródła bankowego.");
+      }
+      for (const parent of step.csv.parents) {
+        if (!same(current.get(parent.key) ?? null, parent.value))
+          throw new ApplyBlocked("dependency", "CSV_DEPENDENCY: Brak zgodnego rodzica " + parent.key);
+      }
+      applyBank(next, [step.change]);
+    }
     const target = changes.find(change => change.key === key)!.after;
     const before = businessRecords(next).get(key) ?? null;
-    if (evidence.version === 3 && same(before, target)) continue;
+    if (evidence.version >= 3 && same(before, target)) continue;
     let offset = 0;
-    if (evidence.version === 3) {
+    if (evidence.version >= 3) {
       // A receiver may already have applied a prefix. Do not rewind it or
       // run any business command twice. Check the original unit exactly.
       for (let i = 0; i < replay.steps.length; i++) {

@@ -4,16 +4,16 @@ import { AtomicRepository } from "../data/atomic";
 import { createDemoData } from "../data/demo";
 import { STORAGE_KEY,validateData } from "../data/repository";
 import { JOURNAL_KEY } from "./journal";
-import { appendLocal, recordView,canonical } from "./causal";
+import { appendLocal, dotId, newLog, receive, recordView,canonical } from "./causal";
 import { timeBranch } from "./time-branch-model";
 import { same } from "./causal";
 import { prepareTransfer,TransferAssembler } from "./packets";
 import type { Job } from "../domain";
-import type { Expense } from "../expenses/model";
+import { defaultOptions, otherCategory, reviewRows, rowIdentity, rulesKey, type Expense } from "../expenses/model";
 import { decisionKey, financialSources, type FinancialDecisionRequest, type FinancialEvidence } from "./resolution-model";
 import { applyFinancialDecision, reconstructFinancialResult } from "./resolutions";
 import { businessRecords } from "./records";
-import { verifyGroupDecision, type GroupDecisionRequest } from "./group-decision";
+import { applyGroupDecision, verifyGroupDecision, type GroupDecisionRequest } from "./group-decision";
 import type { Json, Operation } from "./model";
 const origins=["11111111-1111-4111-8111-111111111111","22222222-2222-4222-8222-222222222222","33333333-3333-4333-8333-333333333333"];
 class Storage {rows=new Map<string,string>();getItem(k:string){return this.rows.get(k)??null;}setItem(k:string,v:string){this.rows.set(k,v);}}
@@ -652,6 +652,145 @@ describe("owned local time closures in three independent persistent IndexedDB st
         expect((await log(replica)).operations).toEqual(expect.arrayContaining([anchor, later]));
       }
     }, 90000);
+
+  it("replays only missing CSV steps of an existing import while recovering a full group", async () => {
+    const { a, b, c } = await base();
+    const key = "visits/visit";
+    const client = { id: "csv-recovery-client", name: "Synthetic CSV recovery", phone: "", email: "", notes: "" };
+    const options = defaultOptions();
+    options.mapping = { ...options.mapping, date: 0, amount: 1, counterparty: 2, description: 3, transactionId: 4 };
+    await a.repo.command(s => s.saveExpenseProfile({
+      id: "csv-recovery-profile", name: "Synthetic statement profile", headers: ["date", "amount", "party", "description", "id"],
+      options, archived: false, revision: 1, createdAt: 0, updatedAt: 0,
+    }, null));
+    const input = await data(a), profile = input.expenseProfiles[0], statementKey = "a".repeat(64);
+    const rows = reviewRows(input, profile.id, statementKey, [{
+      line: 2, error: "", row: { line: 2, date: "2026-11-23", signedCents: -12345,
+        counterparty: "Synthetic vendor", description: "Synthetic original statement",
+        transactionId: "csv-recovery-original", occurrence: 1 },
+    }]);
+    await a.repo.command(s => s.importExpenses({
+      id: "csv-recovery-import", profile, rulesKey: rulesKey(input), statementKey, fileHash: "b".repeat(64),
+      filename: "synthetic.csv", requestKey: "c".repeat(64),
+      rows: rows.map(row => ({ ...row, selected: true, status: "approved", categoryId: otherCategory })),
+    }));
+    const baseline = await data(a), expense = baseline.expenses[0];
+    const expenseKey = "expenses/" + encodeURIComponent(expense.id);
+    // The true original import is newer than the visit's shared base.
+    // It must be applied on every replica before any recovery is offered.
+    await send(a, b); await send(b, c);
+    await a.repo.command(s => s.saveExpense({ ...expense, categoryId: "expense-category-0" }, expense));
+    const prefix = (await data(a)).expenses[0];
+    await send(a, b); await send(b, c);
+    await a.repo.command(s => { s.startTimer("visit"); s.saveClient(client, null); }, () => 1000);
+    await b.repo.command(s => s.correctJobTime("visit", 9000, 3600));
+    await send(b, a);
+    await a.repo.command(s => s.stopTimer(), () => 7000);
+    const branch = (await log(a)).operations.at(-1)!;
+    const legacy = await a.repo["syncTransition"](context => {
+      const current = context.journal.log;
+      const evidence: FinancialEvidence = {
+        version: 1, id: crypto.randomUUID(), key, ...financialSources(current, key),
+        rationale: "Synthetic historical incomplete decision", at: 8000, result: null,
+        intent: { kind: "visit", basisOperationId: branch.id,
+          labor: { kind: "source" }, time: { kind: "seconds", seconds: 6000 }, payments: [] },
+      };
+      evidence.result = reconstructFinancialResult(context.data, evidence, current);
+      const written = appendLocal(current, [
+        { key, before: businessRecords(context.data).get(key)!, after: evidence.result },
+        { key: decisionKey(evidence.id), before: null, after: JSON.parse(JSON.stringify(evidence)) as Json },
+      ], { id: evidence.id, resolution: true });
+      const operation = written.operation!;
+      context.data = applyFinancialDecision(context.data, current, operation);
+      context.revision++;
+      context.journal.log = written.log;
+      context.journal.lastRevision = context.revision;
+      context.journal.appliedLocal.push(dotId(operation));
+      return operation;
+    });
+    await a.repo.command(s => {
+      s.correctJobTime("visit", 6200, 6000);
+      s.saveExpense({ ...prefix, categoryId: otherCategory }, prefix);
+    }, () => 9000);
+    const later = (await log(a)).operations.at(-1)!;
+    const expected = (await data(a)).expenses[0];
+    await send(a, b); await send(b, c);
+    const before = await b.repo.read();
+    expect(before.data.expenses[0]).toEqual(prefix);
+    expect((await data(c)).expenses[0]).toEqual(prefix);
+    expect((await b.repo.readSyncReceiver())!.receipts.find(row => row.operation.id === later.id)?.appliedRevision).toBeNull();
+
+    const plan = await a.repo.previewSyncGroupRecovery(legacy.id);
+    expect(plan.records.map(record => record.key)).toEqual(["clients/" + client.id, expenseKey, key]);
+    expect(plan.groups).toContainEqual(later);
+    const request: GroupDecisionRequest = {
+      id: crypto.randomUUID(), seed: key, token: plan.token, stateRevision: plan.stateRevision,
+      recovery: legacy.id, rationale: "Synthetic full group review",
+      members: plan.records.map(record => ({ key: record.key, kind: "retain" })),
+    };
+    const ack = await a.repo.resolveSyncGroupConflict(request);
+    const actual = (await log(a)).operations.find(op => op.id === ack.operationId)!;
+    const journal = (await b.repo.readSyncJournal())!;
+    const receiver = (await b.repo.readSyncReceiver())!;
+    const settled = new Set([...journal.appliedLocal, ...receiver.receipts
+      .filter(row => row.stage === "applied" || row.stage === "resolved").map(row => dotId(row.operation))]);
+    const materialized = { ...journal.log, operations: journal.log.operations.filter(op =>
+      settled.has(dotId(op)) && (journal.appliedLocal.includes(dotId(op)) ||
+        receiver.receipts.find(row => row.operation.id === op.id)?.stage === "applied")) };
+    const attempt = (values = before.data, history = journal.log, operation = actual) =>
+      applyGroupDecision(values, history, materialized, settled, operation);
+
+    const agreed = await data(a);
+    expect(agreed.expenses).toEqual([expected]);
+    expect(agreed.expenseImports).toEqual(baseline.expenseImports);
+    // A previous envelope cannot acquire the broader v4 interpretation.
+    const v3 = structuredClone(actual);
+    (v3.changes.find(change => change.key.startsWith("groupDecisions/"))!.after as { version: number }).version = 3;
+    expect(() => attempt(before.data, journal.log, v3)).toThrow();
+    const partial = { ...actual, changes: actual.changes.filter(change => change.key !== expenseKey) };
+    expect(() => attempt(before.data, journal.log, partial)).toThrow("GROUP_PROOF");
+    for (const dataKey of ["expenseImports", "expenseProfiles", "expenseCategories"] as const) {
+      expect(() => attempt({ ...before.data, [dataKey]: [] })).toThrow(/GROUP_PARENT|CSV_DEPENDENCY/);
+    }
+    const invalidRow = structuredClone(before.data);
+    invalidRow.expenseImports[0].rows[0].expenseId = "Synthetic unrelated expense";
+    expect(() => attempt(invalidRow)).toThrow(/GROUP_PARENT|CSV_LINK/);
+
+    const forged = structuredClone(journal.log);
+    const edited = forged.operations.find(op => op.id === later.id)!.changes.find(change => change.key === expenseKey)!.after as unknown as Expense;
+    edited.origin!.transactionId = "csv-recovery-forged";
+    edited.origin!.identity = rowIdentity(profile.id, statementKey, {
+      line: 2, date: "2026-11-23", signedCents: -12345, counterparty: "Synthetic vendor",
+      description: "Synthetic original statement", transactionId: "csv-recovery-forged", occurrence: 1,
+    });
+    expect(() => attempt(before.data, forged)).toThrow(/CSV_HISTORY|CSV_LINK/);
+
+    const profileKey = "expenseProfiles/" + profile.id;
+    const alias = appendLocal(newLog("77777777-7777-4777-8777-777777777777"), [
+      { key: profileKey, before: null, after: businessRecords(baseline).get(profileKey)! },
+    ]).operation!;
+    const duplicateProfile = receive(journal.log, [alias]);
+    expect(() => attempt(before.data, duplicateProfile)).toThrow("CSV_PROFILE_SCOPE");
+    expect(await b.repo.read()).toEqual(before);
+
+    await restart(a); await restart(b);
+    expect(await a.repo.resolveSyncGroupConflict(request)).toEqual(ack);
+    await send(a, b); await send(b, c); await restart(c);
+    for (const replica of [a, b, c]) {
+      const result = await data(replica);
+      expect(result.expenses).toEqual([expected]);
+      expect(result.expenses[0].origin).toEqual(expense.origin);
+      expect(result.expenses[0].amountCents).toBe(12345);
+      expect(result.expenses[0].history.slice(0, prefix.history.length)).toEqual(prefix.history);
+      expect(result.expenseImports).toEqual(baseline.expenseImports);
+      expect(result.expenseProfiles).toEqual(baseline.expenseProfiles);
+      expect(result.clients.filter(value => value.id === client.id)).toEqual([client]);
+      expect((await job(replica)).seconds).toBe(6200);
+      expect((await log(replica)).operations.find(op => op.id === later.id)).toEqual(later);
+    }
+    const priorReceipt = (await b.repo.readSyncReceiver())!.receipts.find(row => row.operation.id === later.id)!;
+    expect(priorReceipt).toMatchObject({ stage: "resolved", appliedRevision: null, resolvedBy: actual.id });
+  }, 90000);
 
   it.each(["delete", "restore", "linked"] as const)("checks explicit client %s for an edit-delete group", async mode => {
     const { a, b, c } = await base();

@@ -85,3 +85,14 @@ bank.test.ts używa trzech odrębnych fabryk i trwałych baz IndexedDB; sync-rec
 Wyniki konkretnych HEAD: GM011B_PROGRESS.md i checks/opis PR #29. Nie utożsamiamy tych testów z natywnym biznesowym LAN lub fizycznym odbiorem.
 
 Następny punkt kontrolny: pełne wizyty/rozliczenia, historia czasu i korekt, ochrona aktywnego pomiaru i polityka numeracji raportów offline. Nadal potrzebne później są onboarding, świadome decyzje finansowe i uzgodnienie profili, restore/retencja, natywny transport oraz GUI. Nie rozpoczynamy GM-011C.
+
+### Istniejący wydatek w odzyskiwanej grupie
+
+Dowód grupowy v4 może odtworzyć późniejszą edycję istniejącego wydatku CSV
+przez applyFinance i applyBank. Źródłowy wydatek i jego import muszą pochodzić
+z tej samej, wcześniej zastosowanej operacji, z udowodnionym profilem i
+niezmienionym powiązaniem z oryginalnym wierszem. Plan pokazuje całą późniejszą
+operację. Odbiorca sprawdza zgodność źródeł i audytu, a prefiks już zastosowany
+pozostawia bez ponownego zapisu. Brak lub zmiana źródła powoduje odmowę całej
+grupy. Nowe importy, niezależne profile i niepotwierdzone tożsamości rachunków
+pozostają objęte zwykłymi blokadami bankowymi.
