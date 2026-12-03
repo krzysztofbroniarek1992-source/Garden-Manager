@@ -1,3 +1,4 @@
+import type { AdmissionReceipt } from "./onboarding-evidence";
 import type { GroupDecisionRequest } from "./group-decision";
 import type { FinancialDecisionRequest } from "./resolution-model";
 import type { ReportCheck, ReportAvailability } from "./report-documents";
@@ -57,6 +58,7 @@ export interface ReceiverState {
   reportAvailability?: ReportAvailability[];
   reportConflicts?: ReportCollision[];
   identityAlerts?: Operation[];
+  admissions?: AdmissionReceipt[];
 }
 export type ResolutionChoice = { kind: "local" } | { kind: "remote"; operationId: string } |
   { kind: "custom"; value: Json };

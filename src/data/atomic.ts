@@ -1,9 +1,12 @@
+import { commitAdmission, emptyAdmissionJournal, prepareAdmission, replayAdmission, type AdmissionSnapshot } from "../sync/onboarding-apply";
+import { validateAdmissionRequest, type AdmissionRequest } from "../sync/onboarding-evidence";
 import { BUSINESS_RESTORE_MARKER, makeOnboardingOffer, previewOnboarding, type OnboardingBinding, type OnboardingDevice, type OnboardingOffer, type OnboardingProvenance } from "../sync/onboarding";
 import type { GroupDecisionRequest } from "../sync/group-decision";
 import { decideGroupConflict, previewGroupConflict, previewGroupRecovery } from "../sync/receiver";
 import type { FinancialDecisionRequest } from "../sync/resolution-model";
 import { prepareReportSeals, checkReportOperations, documentRegistry, sealKey } from "../sync/report-documents";
-import { appendLocal, canonical, dotId } from "../sync/causal";
+import { sha256 } from "../sync/packets";
+import { appendLocal, canonical, dotId, same } from "../sync/causal";
 import { REPORT_NUMBER_KEY, REPORT_NUMBER_SOURCE, beginNumberState, checkReportWrites, legacyReservation, reserveNumber, validateNumberState, type ReportNumberState, type ReportWrite } from "../sync/report-number-state";
 import type { ReportIdentity } from "../reports/numbering";
 import { parseReportNumber } from "../reports/numbering";
@@ -342,36 +345,39 @@ export class AtomicRepository {
         "Dane zapisano w IndexedDB. Nie udało się odświeżyć kopii localStorage; wykonaj eksport JSON lub ZIP.";
     }
   }
-  /** Explicit onboarding capability. It does not pair devices or transfer data.
-   * DB v2 protects the journal from GM-011A writers that explicitly open v1. */
+  /** DB v2 protects every journal writer from apps that open v1 explicitly. */
+  private async ensureSyncDatabase() {
+    const old = await this.open();
+    if (old.version < JOURNAL_DATABASE_VERSION) {
+      await this.close();
+      this.connection = new Promise<IDBDatabase>((resolve, reject) => {
+        let settled = false;
+        const request = (this.factory ?? globalThis.indexedDB).open(this.name, JOURNAL_DATABASE_VERSION);
+        request.onupgradeneeded = () => {
+          const db = request.result, tx = request.transaction!;
+          if (!db.objectStoreNames.contains(JOURNAL_STORE)) db.createObjectStore(JOURNAL_STORE);
+          const source = tx.objectStore(STATE_STORE).get("current");
+          source.onsuccess = () => {
+            if (source.result !== undefined) tx.objectStore(JOURNAL_STORE).put(source.result, DATABASE_SOURCE);
+          };
+        };
+        request.onblocked = () => { settled = true; this.connection = undefined; reject(unavailable()); };
+        request.onerror = () => { this.connection = undefined; reject(unavailable()); };
+        request.onsuccess = () => {
+          const db = request.result;
+          if (settled) { db.close(); return; }
+          db.onversionchange = () => { db.close(); this.connection = undefined; };
+          resolve(db);
+        };
+      });
+      try { await this.connection; } catch (error) { this.connection = undefined; throw error; }
+    }
+  }
+  /** Explicit journal activation, independent of pairing and onboarding. */
   async enableSyncJournal(installation: string = crypto.randomUUID()): Promise<JournalState> {
     return pendingWrite(async () => {
       await this.initialize();
-      const old = await this.open();
-      if (old.version < JOURNAL_DATABASE_VERSION) {
-        await this.close();
-        this.connection = new Promise<IDBDatabase>((resolve, reject) => {
-          let settled = false;
-          const request = (this.factory ?? globalThis.indexedDB).open(this.name, JOURNAL_DATABASE_VERSION);
-          request.onupgradeneeded = () => {
-            const db = request.result, tx = request.transaction!;
-            if (!db.objectStoreNames.contains(JOURNAL_STORE)) db.createObjectStore(JOURNAL_STORE);
-            const source = tx.objectStore(STATE_STORE).get("current");
-            source.onsuccess = () => {
-              if (source.result !== undefined) tx.objectStore(JOURNAL_STORE).put(source.result, DATABASE_SOURCE);
-            };
-          };
-          request.onblocked = () => { settled = true; this.connection = undefined; reject(unavailable()); };
-          request.onerror = () => { this.connection = undefined; reject(unavailable()); };
-          request.onsuccess = () => {
-            const db = request.result;
-            if (settled) { db.close(); return; }
-            db.onversionchange = () => { db.close(); this.connection = undefined; };
-            resolve(db);
-          };
-        });
-        try { await this.connection; } catch (error) { this.connection = undefined; throw error; }
-      }
+      await this.ensureSyncDatabase();
       await this.transaction("readwrite", (state, _store, abort, sync) => {
         if (!sync) throw unavailable();
         const request = sync.get(JOURNAL_KEY);
@@ -408,10 +414,10 @@ export class AtomicRepository {
   }
   /** One read transaction pins Data, journal, receiver and observed restores.
    * Digests are computed after the read completes and are bound to its revisions. */
-  async captureSyncOnboarding(device: OnboardingDevice, provenance: OnboardingProvenance = "local") {
+  private async onboardingSnapshot(device: OnboardingDevice, provenance: OnboardingProvenance): Promise<AdmissionSnapshot> {
     const snapshot = await this.transaction("readonly", (state, stateStore, abort, sync) => {
-      const value = { data: state.data, stateRevision: state.revision, receiverRevision: 0,
-        journal: null as JournalState | null, device: structuredClone(device), provenance };
+      const value: AdmissionSnapshot = { data: state.data, stateRevision: state.revision, receiverRevision: 0,
+        journal: null, receiver: null, device: structuredClone(device), provenance };
       const restore = stateStore.get(BUSINESS_RESTORE_MARKER);
       restore.onsuccess = () => {
         if (restore.result === true) value.provenance = "business-copy";
@@ -426,6 +432,7 @@ export class AtomicRepository {
             }
             if (receiver.result !== undefined) {
               validateReceiver(receiver.result, journal.result);
+              value.receiver = receiver.result;
               value.receiverRevision = receiver.result.revision;
             }
           } catch (error) { abort(error); }
@@ -433,7 +440,11 @@ export class AtomicRepository {
       }
       return { state, value };
     });
-    return makeOnboardingOffer(snapshot.value);
+    return snapshot.value;
+  }
+
+  async captureSyncOnboarding(device: OnboardingDevice, provenance: OnboardingProvenance = "local") {
+    return makeOnboardingOffer(await this.onboardingSnapshot(device, provenance));
   }
 
   async previewSyncOnboarding(device: OnboardingDevice, peer: OnboardingOffer,
@@ -442,9 +453,48 @@ export class AtomicRepository {
     return previewOnboarding(await this.captureSyncOnboarding(device, provenance), remote, identity, binding);
   }
 
+  async previewSyncAdmission(device: OnboardingDevice, peer: OnboardingOffer, authenticatedPeer: OnboardingDevice,
+    targetInstallation: string, previous?: OnboardingBinding, provenance: OnboardingProvenance = "local") {
+    const local = structuredClone(device), source = structuredClone(peer), identity = structuredClone(authenticatedPeer);
+    const saved = structuredClone(previous);
+    const snapshot = await this.onboardingSnapshot(local, provenance);
+    return (await prepareAdmission(snapshot, source, identity, targetInstallation, saved)).preview;
+  }
+
+  /** Requires explicit confirmation of the reviewed plan. No network API calls this. */
+  async commitSyncAdmission(device: OnboardingDevice, peer: OnboardingOffer, authenticatedPeer: OnboardingDevice,
+    decision: AdmissionRequest, previous?: OnboardingBinding, provenance: OnboardingProvenance = "local") {
+    const local = structuredClone(device), source = structuredClone(peer), identity = structuredClone(authenticatedPeer);
+    const request = structuredClone(decision), saved = structuredClone(previous);
+    validateAdmissionRequest(request);
+    const snapshot = await this.onboardingSnapshot(local, provenance);
+    const peerDigest = await sha256(new TextEncoder().encode(canonical(source)));
+    const durable = replayAdmission(snapshot.receiver, request, local, identity, peerDigest);
+    if (durable) return durable;
+    const prepared = await prepareAdmission(snapshot, source, identity, request.targetInstallation, saved);
+    if (prepared.preview.token !== request.token || prepared.preview.intent !== request.intent ||
+        prepared.preview.application.blocked.length)
+      throw new SyncError("PRECONDITION", "Wybierz aktualny, kompletny i bezpieczny plan onboardingu.");
+    return pendingWrite(async () => {
+      await this.ensureSyncDatabase();
+      return this.syncTransition(c => {
+        const repeated = replayAdmission(c.receiver, request, local, identity, peerDigest);
+        if (repeated) return repeated;
+        const expected = snapshot.journal ?? emptyAdmissionJournal(request.targetInstallation, snapshot.stateRevision);
+        if (!same(c.journal, expected) || !same(c.receiver, snapshot.receiver ?? initialReceiver(expected)))
+          throw new SyncError("PRECONDITION", "Historia zmieniła się od podglądu onboardingu.");
+        return commitAdmission(c, prepared, request, local, identity);
+      }, {
+        checkpoint: request.id,
+        ...(!snapshot.journal && request.intent === "bootstrap-empty" ? { installation: request.targetInstallation } : {}),
+      });
+    });
+  }
+
   /** Internal controlled receiver API, deliberately absent from IPC and LAN.
    * Every returned result has crossed IDB oncomplete, never just request.success. */
-  private async syncTransition<T>(transform: (context: ReceiverContext) => T): Promise<T> {
+  private async syncTransition<T>(transform: (context: ReceiverContext) => T,
+    admission?: { installation?: string; checkpoint: string }): Promise<T> {
     return pendingWrite(async () => {
       let changed = false;
       const result = await this.transaction<T | undefined>("readwrite", (state, stateStore, abort, sync) => {
@@ -453,14 +503,19 @@ export class AtomicRepository {
         const readJournal = sync.get(JOURNAL_KEY);
         readJournal.onsuccess = () => {
           try {
-            if (readJournal.result === undefined) throw new SyncError("PRECONDITION", "Dziennik nie został aktywowany.");
-            validateJournal(readJournal.result);
-            const journal = readJournal.result as JournalState;
+            const originalJournal = readJournal.result as JournalState | undefined;
+            if (originalJournal === undefined && !admission?.installation)
+              throw new SyncError("PRECONDITION", "Dziennik nie został aktywowany.");
+            const journal = originalJournal ?? emptyAdmissionJournal(admission!.installation!, state.revision);
+            validateJournal(journal);
             const readReceiver = sync.get(RECEIVER_KEY);
             readReceiver.onsuccess = () => {
               try {
                 const receiver = readReceiver.result === undefined ? initialReceiver(journal) : readReceiver.result as ReceiverState;
                 validateReceiver(receiver,journal);
+                const checkpoint = admission ? structuredClone({
+                  state, journal: originalJournal ?? null, receiver: readReceiver.result ?? null,
+                }) : null;
                 const context: ReceiverContext = { data: state.data, revision: state.revision, journal, receiver };
                 if (journal.lastRevision !== state.revision) throw new SyncError("PRECONDITION", "Wykryto zapis pomijający dziennik.");
                 const value = transform(context);
@@ -475,6 +530,10 @@ export class AtomicRepository {
                   const first = sync.get(RECEIVE_SOURCE);
                   first.onsuccess = () => { if (first.result === undefined) sync.put(state,RECEIVE_SOURCE); };
                   sync.put(state,RECEIVE_LAST_SOURCE);
+                  if (admission && checkpoint) {
+                    sync.put(checkpoint, "before-onboarding/" + admission.checkpoint);
+                    if (originalJournal === undefined) sync.put(state, JOURNAL_SOURCE);
+                  }
                   stateStore.put(next,"current");
                   result.state=next;
                 }

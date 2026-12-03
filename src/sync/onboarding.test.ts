@@ -1,9 +1,10 @@
-import { describe, expect, it } from "vitest";
-import { IDBFactory } from "fake-indexeddb";
+import { describe, expect, it, vi } from "vitest";
+import { IDBFactory, IDBObjectStore } from "fake-indexeddb";
 import { AtomicRepository } from "../data/atomic";
 import { createDemoData } from "../data/demo";
 import { STORAGE_KEY } from "../data/repository";
 import { previewOnboarding } from "./onboarding";
+import type { AdmissionRequest } from "./onboarding-evidence";
 
 const installations = [
   "11111111-1111-4111-8111-111111111111",
@@ -121,5 +122,103 @@ describe("GM-011B 6A onboarding preview", () => {
     const removed = await a.repo.captureSyncOnboarding(a.device);
     expect(removed.empty).toBe(false);
     expect(removed.records.some(row => row.key === "clients/removed")).toBe(false);
+  });
+});
+
+describe("GM-011B 6B atomic verified onboarding", () => {
+  it("applies the full reviewed empty bootstrap, keeps source operations and relays evidence A-B-C", async () => {
+    const [a, b, c] = await Promise.all([replica(0), replica(1), replica(2)]);
+    const client = owner("bootstrap-client");
+    await a.repo.enableSyncJournal(a.id);
+    await a.repo.command(store => store.saveClient(client, null));
+    const aState = await a.repo.read(), aOffer = await a.repo.captureSyncOnboarding(a.device);
+    const plan = await b.repo.previewSyncAdmission(b.device, aOffer, a.device, b.id);
+    expect(plan).toMatchObject({ kind: "empty-target", intent: "bootstrap-empty", application: { blocked: [] } });
+    expect(plan.application.applied).toHaveLength(aOffer.journal!.log.operations.length);
+    const request: AdmissionRequest = {
+      id: crypto.randomUUID(), token: plan.token, targetInstallation: b.id,
+      stateRevision: plan.localRevision, receiverRevision: plan.receiverRevision, intent: "bootstrap-empty",
+    };
+    const before = await b.repo.read();
+    for (const kind of ["QuotaExceededError", "AbortError"]) {
+      const put = IDBObjectStore.prototype.put;
+      const failure = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (this: IDBObjectStore, value, key) {
+        if (key === "receiver-v1") throw new DOMException("Synthetic onboarding rollback", kind);
+        return put.call(this, value, key);
+      });
+      try {
+        await expect(b.repo.commitSyncAdmission(b.device, aOffer, a.device, request)).rejects.toThrow("Synthetic onboarding rollback");
+      } finally { failure.mockRestore(); }
+      expect(await b.repo.read()).toEqual(before);
+      expect(await b.repo.readSyncJournal()).toBeNull();
+      expect(await b.repo.readSyncReceiver()).toBeNull();
+    }
+    const result = await b.repo.commitSyncAdmission(b.device, aOffer, a.device, request);
+    expect(result.applied).toEqual(plan.application.applied);
+    expect((await b.repo.read()).data).toEqual(aState.data);
+    expect(await a.repo.read()).toEqual(aState);
+    const bJournal = (await b.repo.readSyncJournal())!;
+    expect(bJournal.log.operations.filter(op => op.origin === a.id)).toEqual(aOffer.journal!.log.operations);
+    const proof = bJournal.log.operations.at(-1)!;
+    expect(proof).toMatchObject({ id: request.id, origin: b.id });
+    await b.repo.close();
+    const restarted = await b.open();
+    expect(await restarted.commitSyncAdmission(b.device, aOffer, a.device, request)).toEqual(result);
+    await expect(restarted.commitSyncAdmission(b.device, aOffer, a.device, {
+      ...request, token: "1".repeat(64),
+    })).rejects.toThrow("UUID");
+
+    const bOffer = await restarted.captureSyncOnboarding(b.device);
+    const cPlan = await c.repo.previewSyncAdmission(c.device, bOffer, b.device, c.id);
+    expect(cPlan.application.blocked).toEqual([]);
+    const cResult = await c.repo.commitSyncAdmission(c.device, bOffer, b.device, {
+      ...request, id: crypto.randomUUID(), token: cPlan.token, targetInstallation: c.id,
+      stateRevision: cPlan.localRevision, receiverRevision: cPlan.receiverRevision,
+    });
+    expect(cResult.evidence.datasetId).toBe(result.evidence.datasetId);
+    expect((await c.repo.read()).data).toEqual(aState.data);
+    expect((await c.repo.readSyncJournal())!.log.operations.find(op => op.id === proof.id)).toEqual(proof);
+
+    const shared = await a.repo.previewSyncAdmission(a.device, bOffer, b.device, a.id);
+    expect(shared.kind).toBe("shared-history");
+    expect(shared.application.blocked).toEqual([]);
+    await a.repo.commitSyncAdmission(a.device, bOffer, b.device, {
+      id: crypto.randomUUID(), token: shared.token, targetInstallation: a.id,
+      stateRevision: shared.localRevision, receiverRevision: shared.receiverRevision, intent: "join-shared",
+    });
+    const updated = { ...client, notes: "Synthetic subsequent edit" };
+    await restarted.command(store => store.saveClient(updated, client));
+    const operations = (await restarted.readSyncJournal())!.log.operations;
+    for (const target of [a, c]) {
+      await target.repo.receiveSyncOperations(operations);
+      const next = await target.repo.planSyncOperations();
+      expect(next.plan).not.toBeNull();
+      await target.repo.applySyncPlan(next.plan!.id);
+      expect((await target.repo.read()).data.clients).toEqual([updated]);
+    }
+  }, 30000);
+
+  it("refuses a stale plan and a plan whose source projection cannot be fully reproduced", async () => {
+    const [a, b, c] = await Promise.all([replica(0), replica(1), replica(2)]);
+    await a.repo.enableSyncJournal(a.id);
+    await a.repo.command(store => store.saveClient(owner("fresh-source"), null));
+    const offer = await a.repo.captureSyncOnboarding(a.device);
+    const p = await b.repo.previewSyncAdmission(b.device, offer, a.device, b.id);
+    await b.repo.command(store => store.saveClient(owner("local-during-preview"), null));
+    await expect(b.repo.commitSyncAdmission(b.device, offer, a.device, {
+      id: crypto.randomUUID(), token: p.token, targetInstallation: b.id, stateRevision: p.localRevision,
+      receiverRevision: p.receiverRevision, intent: "bootstrap-empty",
+    })).rejects.toThrow("plan onboardingu");
+    expect(await b.repo.readSyncJournal()).toBeNull();
+    expect((await b.repo.read()).data.clients).toEqual([owner("local-during-preview")]);
+
+    const altered = structuredClone(offer);
+    altered.records.find(record => record.key === "clients/fresh-source")!.sha256 = "f".repeat(64);
+    const blocked = await c.repo.previewSyncAdmission(c.device, altered, a.device, c.id);
+    expect(blocked.application.blocked).toContainEqual(expect.objectContaining({
+      reason: expect.stringContaining("całej przenośnej projekcji"),
+    }));
+    expect((await c.repo.read()).data.clients).toEqual([]);
+    expect(await c.repo.readSyncJournal()).toBeNull();
   });
 });

@@ -1,3 +1,5 @@
+import { admissionEvidence, isAdmissionKey, validateAdmissionReceipts } from "./onboarding-evidence";
+import { applyFactoryBootstrap } from "./onboarding-factory";
 import { applyGroupDecision, buildGroupChanges, hasGroupDecision, previewGroupScope, previewRecoveryScope, validateGroupEvidence, validateGroupRequest, verifyGroupDecision, type GroupDecisionRequest } from "./group-decision";
 import { groupBusinessWrites, groupDecisionKey, planResolutionGroup } from "./group-plan";
 import { timeBranch } from "./time-branch-model";
@@ -22,6 +24,10 @@ import {
 } from "./receiver-model";
 
 export interface ReceiverContext { data: Data; revision: number; journal: JournalState; receiver: ReceiverState }
+export interface AdmissionScope {
+  operations: ReadonlySet<string>;
+  factory: boolean;
+}
 function fail(message: string): never { throw new SyncError("PRECONDITION", message); }
 const stages = ["received","waiting-dependencies","verified","planned","waiting-records","conflict","blocked","applied","resolved","rejected"];
 const settled = (r: Receipt) => r.stage === "applied" || r.stage === "resolved";
@@ -123,6 +129,17 @@ export function validateReceiver(r: ReceiverState, j: JournalState) {
       throw new SyncError("INVALID", "Niespójne trwałe potwierdzenie decyzji grupy.");
     decisions.add(operation.id);
   }
+  validateAdmissionReceipts(r.admissions ?? [], j);
+  for (const receipt of r.admissions ?? []) {
+    const source = new Set(receipt.evidence.sources);
+    if (receipt.applied.some(id => {
+      const row = byDot.get(id);
+      return !row || row.stage !== "applied" || !source.has(row.operation.id);
+    }) || receipt.resolved.some(id => {
+      const row = byDot.get(id);
+      return !row || !settled(row) || !source.has(row.operation.id);
+    })) throw new SyncError("INVALID", "Niespójne potwierdzenie onboardingu.");
+  }
   validateReportCollisions(j.log,r.reportConflicts??[],r.identityAlerts??[]);
   validateChecks(r.reportChecks??[],j.log.operations);
   validateAvailability(r.reportAvailability??[],j.log,r.reportChecks??[]);
@@ -216,6 +233,7 @@ export function receiveDurably(c: ReceiverContext, incoming: readonly unknown[])
             // never treated as a permission to write its claimed result.
           }
         }
+        if (o.changes.some(change => isAdmissionKey(change.key))) admissionEvidence(c.journal.log, o);
         c.journal.log=receive(c.journal.log,[o]); row.stage="verified"; row.reason="";
       } catch(e) {
         if (!(e instanceof SyncError)) throw e;
@@ -319,7 +337,7 @@ function closeConflicts(c: ReceiverContext, o: Operation) {
 }
 /** Pure simulation on detached objects. Each operation is validated as a whole;
  * the returned Data is written only by the explicit commit transaction. */
-function simulate(c: ReceiverContext) {
+function simulate(c: ReceiverContext, admission?: AdmissionScope) {
   registerConflicts(c);
   c.receiver.reportConflicts=registerReportCollisions(c.journal.log,c.receiver.reportConflicts??[],c.receiver.identityAlerts??[]);
   c.receiver.reportAvailability=documentRegistry(c.journal.log,c.receiver.reportChecks??[]);
@@ -331,8 +349,22 @@ function simulate(c: ReceiverContext) {
     progress=false;
     for (const o of c.journal.log.operations) {
       const id=dotId(o), row=c.receiver.receipts.find(r=>dotId(r.operation)===id);
-      if (!row || settled(row) || row.stage==="rejected" || ids.has(id)) continue;
+      if (!row || settled(row) || row.stage==="rejected" || ids.has(id) || admission && !admission.operations.has(o.id)) continue;
       try {
+        if (o.changes.some(change => isAdmissionKey(change.key))) {
+          const evidence = admissionEvidence(c.journal.log, o);
+          if (evidence.sources.some(source => {
+            const original = c.journal.log.operations.find(operation => operation.id === source)!;
+            return !ids.has(dotId(original));
+          })) throw new ApplyBlocked("dependency", "Dowód onboardingu oczekuje na zastosowanie źródeł.");
+          log.operations.push(o); ids.add(id); actions.push(id);
+          row.stage = "planned"; row.reason = ""; progress = true; continue;
+        }
+        const factory = admission?.factory ? applyFactoryBootstrap(data, log, o) : null;
+        if (factory) {
+          data = factory; log.operations.push(o); ids.add(id); actions.push(id);
+          row.stage = "planned"; row.reason = ""; progress = true; continue;
+        }
         if(operationHasReportCollision(o,c.receiver.reportConflicts??[])) {
           row.stage="conflict";row.reason="REPORT_COLLISION: Tożsamość lub numer dokumentu wymaga świadomego uzgodnienia; zachowano oryginały.";continue;
         }
@@ -455,9 +487,9 @@ function simulate(c: ReceiverContext) {
   }
   return {data,actions,resolved};
 }
-export function planReceived(c: ReceiverContext): PlanSummary {
+export function planReceived(c: ReceiverContext, admission?: AdmissionScope): PlanSummary {
   requireActive(c); validateReceiver(c.receiver,c.journal);
-  const proposed=simulate(c);
+  const proposed=simulate(c, admission);
   touch(c.receiver);
   const plan:SyncPlan|null=proposed.actions.length ? {id:crypto.randomUUID(),stateRevision:c.revision,
     receiverRevision:c.receiver.revision,knowledge:canonical(c.journal.log.known),operations:proposed.actions} : null;
@@ -468,14 +500,14 @@ export function planReceived(c: ReceiverContext): PlanSummary {
     dependencies:c.receiver.receipts.filter(r=>r.stage==="waiting-records" || r.stage==="waiting-dependencies").length,
     rejected:c.receiver.receipts.filter(r=>r.stage==="rejected").length};
 }
-export function commitReceived(c: ReceiverContext, planId:string): CommitReceipt {
+export function commitReceived(c: ReceiverContext, planId:string, admission?: AdmissionScope): CommitReceipt {
   requireActive(c); validateReceiver(c.receiver,c.journal);
   const old=c.receiver.commits.find(v=>v.planId===planId);
   if(old) return structuredClone(old); // Lost confirmation: return the original durable result.
   const p=c.receiver.plan;
   if(!p || p.id!==planId || p.stateRevision!==c.revision || p.receiverRevision!==c.receiver.revision ||
     p.knowledge!==canonical(c.journal.log.known)) fail("Plan jest nieaktualny. Sprawdź zmiany ponownie.");
-  const proposed=simulate(c);
+  const proposed=simulate(c, admission);
   if(!same(proposed.actions,p.operations)) fail("Wynik planu zmienił się. Nie zapisano danych.");
   c.data=proposed.data; c.revision++; c.journal.lastRevision=c.revision;
   for (const id of proposed.actions) {

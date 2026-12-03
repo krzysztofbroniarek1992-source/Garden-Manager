@@ -860,3 +860,11 @@ oraz lokalny marker nowych przywróceń JSON/ZIP. Podgląd nie przyjmuje danych
 do kanonicznego stanu. Macierz i dokładny zakres znajdują się w
 GM011B_ONBOARDING.md. Do następnego checkpointu należą atomowy zapis wybranych
 operacji pustej/wspólnej bazy i trwały dowód onboardingu.
+
+### 6B — zapis po zatwierdzeniu podglądu
+
+Dodano podgląd replay i zatwierdzenie z CAS. Dowód, checkpoint i oryginalne
+operacje są zapisywane atomowo przez istniejącego odbiorcę. Przypadek pustego
+celu wymaga zgodności całej przenośnej projekcji i zachowuje blokady adapterów.
+Implementacja wymaga wyniku CI. Następny checkpoint to 6C, decyzje dla
+niezależnych baz bez fabrykowania wspólnych korzeni.

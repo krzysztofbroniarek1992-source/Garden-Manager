@@ -51,8 +51,42 @@ aplikację, która jeszcze nie zapisywała markera.
 
 | Punkt | Stan | Dowód |
 | --- | --- | --- |
-| 6A. Podgląd i rozpoznawanie źródła | Implementacja do kontroli CI | onboarding.test.ts, sync-journal.spec.ts, captureSyncOnboarding |
-| 6B. Wypełnienie pustej bazy i dołączenie wspólnej historii | Otwarte | Kontrolowany zapis operacji, trwałe potwierdzenie, CAS i restart. |
+| 6A. Podgląd i rozpoznawanie źródła | Sprawdzone w jednostkowych i Chromium | onboarding.test.ts, sync-journal.spec.ts, captureSyncOnboarding |
+| 6B. Wypełnienie pustej bazy i dołączenie wspólnej historii | Implementacja do kontroli CI | onboarding.test.ts i sync-journal.spec.ts. |
 | 6C. Niezależne bazy | Otwarte | Jawna decyzja dla bezpiecznych przypadków oraz odmowa bez dowodu wspólnej tożsamości. |
 | 6D. Rachunki CSV | Otwarte | Niezmienny dowód powiązania rachunku, odrębna ocena transakcji i dotychczasowe reguły bankowe. |
 | 6E. Odbiór techniczny | Otwarte | Trzy trwałe repliki, Chromium i pełna regresja końcowego SHA. |
+
+
+## Zatwierdzanie 6B
+
+Podgląd zatwierdzalny symuluje zwykły odbiór i apply na odłączonej kopii. Pusty
+cel bez aktywowanego dziennika przyjmuje oryginalne operacje. Wcześniejsza
+aktywacja tworząca odrębne korzenie ustawień i innych rekordów pozostaje
+odrębnym przypadkiem uzgodnienia, bez kasowania dziennika. Fabryczne rekordy
+pustego celu mogą potwierdzić dokładnie odpowiadające im fabryczne operacje
+źródła. Nie są używane jako dowód wspólnej historii. Każda inna operacja
+przechodzi zwykły adapter i jego blokady. Pełny wynik replay pustego celu
+musi mieć ten sam zestaw kluczy i SHA256 jednostek przenośnych co źródło.
+
+W tym punkcie wspólna historia jest wymagana dla przyjęcia danych na
+niepustym odbiorcy. Niezależne bazy mają podgląd bez zezwolenia na zapis.
+Cała sesja pozostaje wstrzymana przy brakującym źródle, nieobsługiwanej
+jednostce, nierozwiązanym konflikcie lub przekroczeniu limitu sesji. Zapis
+uprawnia wyłącznie do zaakceptowanych UID operacji. Dane nie są podstawiane
+z magazynu, ZIP-a ani swobodnego JSON peer.
+
+UUID zatwierdzenia, token podglądu, obie rewizje, intencja i powiązanie
+tożsamości są sprawdzane przed zatwierdzeniem. W jednej transakcji zapisywane
+są aktualny stan, journal, receiver, dowód oraz punkt odtworzenia sprzed
+podglądanego zapisu. Przy powtórzeniu tego samego żądania wraca oryginalny
+receipt. Ten sam UUID dla innej treści jest błędem.
+
+Niezmienny dowód zawiera zbiory oryginalnych operacji, odcisk oferty i
+tożsamości publiczne obu stron. Id nowego zbioru danych jest id pierwszego
+dowodu onboardingu. Kolejne przyjęcia przekazują ten sam id z odwołaniem
+do oryginalnego dowodu. Dowód otrzymany od innej repliki nigdy nie zapisuje
+lokalnego zaufania ani nie upoważnia do zastosowania danych. Odbiorca sprawdza,
+że wymagane źródła istnieją w kontekście i zostały zastosowane albo jawnie
+rozstrzygnięte. Lokalna więź z urządzeniem powstaje wyłącznie przy świadomym
+zatwierdzeniu z uwierzytelnioną tożsamością.

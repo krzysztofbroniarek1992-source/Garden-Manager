@@ -68,7 +68,7 @@ const factoryExpenses = new Map<string, unknown>([
 ]);
 const factoryTemplates = new Map(starterTemplates().map(row => ["workTemplates/" + encodeURIComponent(row.id), row]));
 
-function isFactoryRecord(key: string, value: Json) {
+export function isFactoryRecord(key: string, value: Json) {
   if (key === "settings/business") return same(value, { hourlyRate: 120 });
   if (key === "counters/reportSequence") return value === 0;
   if (key.startsWith("workTemplates/") && value && typeof value === "object" && !Array.isArray(value)) {
