@@ -740,7 +740,7 @@ describe("owned local time closures in three independent persistent IndexedDB st
     const attempt = (values = before.data, history = journal.log, operation = actual) =>
       applyGroupDecision(values, history, materialized, settled, operation);
 
-    expect(attempt().expenses).toEqual([expected]);
+    expect(attempt().data.expenses).toEqual([expected]);
     const agreed = await data(a);
     expect(agreed.expenses).toEqual([expected]);
     expect(agreed.expenseImports).toEqual(baseline.expenseImports);
