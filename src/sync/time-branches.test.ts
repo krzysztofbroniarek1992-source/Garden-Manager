@@ -740,6 +740,7 @@ describe("owned local time closures in three independent persistent IndexedDB st
     const attempt = (values = before.data, history = journal.log, operation = actual) =>
       applyGroupDecision(values, history, materialized, settled, operation);
 
+    expect(attempt().expenses).toEqual([expected]);
     const agreed = await data(a);
     expect(agreed.expenses).toEqual([expected]);
     expect(agreed.expenseImports).toEqual(baseline.expenseImports);
@@ -749,12 +750,18 @@ describe("owned local time closures in three independent persistent IndexedDB st
     expect(() => attempt(before.data, journal.log, v3)).toThrow();
     const partial = { ...actual, changes: actual.changes.filter(change => change.key !== expenseKey) };
     expect(() => attempt(before.data, journal.log, partial)).toThrow("GROUP_PROOF");
+    // The existing visit verifier also validates complete Data. A missing
+    // bank dependency in Data fails there, before the group can write.
     for (const dataKey of ["expenseImports", "expenseProfiles", "expenseCategories"] as const) {
-      expect(() => attempt({ ...before.data, [dataKey]: [] })).toThrow(/GROUP_PARENT|CSV_DEPENDENCY/);
+      expect(() => attempt({ ...before.data, [dataKey]: [] })).toThrow("VISIT_INVALID");
     }
     const invalidRow = structuredClone(before.data);
-    invalidRow.expenseImports[0].rows[0].expenseId = "Synthetic unrelated expense";
-    expect(() => attempt(invalidRow)).toThrow(/GROUP_PARENT|CSV_LINK/);
+    invalidRow.expenseImports[0].rows[0].description = "Synthetic substituted bank row";
+    validateData(invalidRow);
+    expect(() => attempt(invalidRow)).toThrow("GROUP_PARENT");
+    const noImportProof = { ...materialized, operations: materialized.operations.filter(op =>
+      !op.changes.some(change => change.key.startsWith("expenseImports/"))) };
+    expect(() => applyGroupDecision(before.data, journal.log, noImportProof, settled, actual)).toThrow("GROUP_PARENT");
 
     const forged = structuredClone(journal.log);
     const edited = forged.operations.find(op => op.id === later.id)!.changes.find(change => change.key === expenseKey)!.after as unknown as Expense;
