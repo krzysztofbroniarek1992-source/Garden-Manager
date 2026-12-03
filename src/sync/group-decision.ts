@@ -332,7 +332,7 @@ class GroupVerifier {
     if (!recovery) return planResolutionGroup(this.log, seed, context, version, expand);
     const anchor = this.recoveryEvidence(recovery, context);
     if (seed !== anchor.evidence.key) return invalid("Historyczna decyzja dotyczy innego rekordu.");
-    const original = planResolutionGroup(this.log, seed, anchor.operation.context, version === 4 ? 4 : 2, expand);
+    const original = planResolutionGroup(this.log, seed, anchor.operation.context, 2, expand);
     if (!original.groups.length || original.records.length < 2)
       return invalid("Dawna decyzja nie pomijała niepodzielnej grupy.");
     if (this.log.operations.some(operation => covers(context, operation) && hasGroupDecision(operation) &&

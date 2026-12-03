@@ -444,7 +444,7 @@ for (const mode of ["parallel", "recovery", "equal", "branches", "csv"] as const
             id: "csv-review-import", profile, rulesKey: rulesKey(input), statementKey, fileHash: "b".repeat(64),
             filename: "synthetic.csv", requestKey: "c".repeat(64),
             rows: rows.map((row: any) => ({ ...row, selected: true, status: "approved", categoryId: "expense-category-0" })),
-          }));
+          }), () => 3000);
           const imported = await rig.data("A");
           csv = { expense: null, prefix: imported.expenses[0], profile: imported.expenseProfiles[0],
             imported: imported.expenseImports[0] };

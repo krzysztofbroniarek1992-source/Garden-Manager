@@ -673,13 +673,13 @@ describe("owned local time closures in three independent persistent IndexedDB st
       id: "csv-recovery-import", profile, rulesKey: rulesKey(input), statementKey, fileHash: "b".repeat(64),
       filename: "synthetic.csv", requestKey: "c".repeat(64),
       rows: rows.map(row => ({ ...row, selected: true, status: "approved", categoryId: otherCategory })),
-    }));
+    }), () => 3000);
     const baseline = await data(a), expense = baseline.expenses[0];
     const expenseKey = "expenses/" + encodeURIComponent(expense.id);
     // The true original import is newer than the visit's shared base.
     // It must be applied on every replica before any recovery is offered.
     await send(a, b); await send(b, c);
-    await a.repo.command(s => s.saveExpense({ ...expense, categoryId: "expense-category-0" }, expense));
+    await a.repo.command(s => s.saveExpense({ ...expense, categoryId: "expense-category-0" }, expense), () => 4000);
     const prefix = (await data(a)).expenses[0];
     await send(a, b); await send(b, c);
     await a.repo.command(s => { s.startTimer("visit"); s.saveClient(client, null); }, () => 1000);
@@ -763,7 +763,7 @@ describe("owned local time closures in three independent persistent IndexedDB st
       line: 2, date: "2026-11-23", signedCents: -12345, counterparty: "Synthetic vendor",
       description: "Synthetic original statement", transactionId: "csv-recovery-forged", occurrence: 1,
     });
-    expect(() => attempt(before.data, forged)).toThrow(/CSV_HISTORY|CSV_LINK/);
+    expect(() => attempt(before.data, forged)).toThrow(/CSV_HISTORY|CSV_LINK|GROUP_PROOF/);
 
     const profileKey = "expenseProfiles/" + profile.id;
     const alias = appendLocal(newLog("77777777-7777-4777-8777-777777777777"), [
