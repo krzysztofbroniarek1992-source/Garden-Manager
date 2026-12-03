@@ -3,7 +3,7 @@ import type { JournalState } from "./journal";
 import type { OnboardingBinding } from "./onboarding";
 import { SyncError, syncLimits, type Operation, type ReplicaLog } from "./model";
 
-export type AdmissionIntent = "bootstrap-empty" | "join-shared";
+export type AdmissionIntent = "bootstrap-empty" | "join-shared" | "keep-independent";
 export interface AdmissionRequest {
   id: string;
   token: string;
@@ -41,7 +41,7 @@ export function validateAdmissionRequest(request: AdmissionRequest) {
   if (!shape(request, ["id", "token", "targetInstallation", "stateRevision", "receiverRevision", "intent"]) ||
       typeof request.token !== "string" || !hash.test(request.token) ||
       !revision(request.stateRevision) || !revision(request.receiverRevision) ||
-      !["bootstrap-empty", "join-shared"].includes(request.intent)) invalid();
+      !["bootstrap-empty", "join-shared", "keep-independent"].includes(request.intent)) invalid();
   newLog(request.id);
   newLog(request.targetInstallation);
 }

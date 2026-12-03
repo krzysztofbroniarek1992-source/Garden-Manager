@@ -26,7 +26,7 @@ import {
 export interface ReceiverContext { data: Data; revision: number; journal: JournalState; receiver: ReceiverState }
 export interface AdmissionScope {
   operations: ReadonlySet<string>;
-  factory: boolean;
+  factory: "empty" | "equal" | null;
 }
 function fail(message: string): never { throw new SyncError("PRECONDITION", message); }
 const stages = ["received","waiting-dependencies","verified","planned","waiting-records","conflict","blocked","applied","resolved","rejected"];

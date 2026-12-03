@@ -53,7 +53,7 @@ aplikację, która jeszcze nie zapisywała markera.
 | --- | --- | --- |
 | 6A. Podgląd i rozpoznawanie źródła | Sprawdzone w jednostkowych i Chromium | onboarding.test.ts, sync-journal.spec.ts, captureSyncOnboarding |
 | 6B. Wypełnienie pustej bazy i dołączenie wspólnej historii | Implementacja do kontroli CI | onboarding.test.ts i sync-journal.spec.ts. |
-| 6C. Niezależne bazy | Otwarte | Jawna decyzja dla bezpiecznych przypadków oraz odmowa bez dowodu wspólnej tożsamości. |
+| 6C. Niezależne bazy | Implementacja do kontroli CI | onboarding.test.ts, keep-independent. |
 | 6D. Rachunki CSV | Otwarte | Niezmienny dowód powiązania rachunku, odrębna ocena transakcji i dotychczasowe reguły bankowe. |
 | 6E. Odbiór techniczny | Otwarte | Trzy trwałe repliki, Chromium i pełna regresja końcowego SHA. |
 
@@ -69,8 +69,8 @@ pustego celu mogą potwierdzić dokładnie odpowiadające im fabryczne operacje
 przechodzi zwykły adapter i jego blokady. Pełny wynik replay pustego celu
 musi mieć ten sam zestaw kluczy i SHA256 jednostek przenośnych co źródło.
 
-W tym punkcie wspólna historia jest wymagana dla przyjęcia danych na
-niepustym odbiorcy. Niezależne bazy mają podgląd bez zezwolenia na zapis.
+Ścieżka join-shared wymaga wspólnej historii. Ścieżka keep-independent
+opisuje odrębne korzenie i nie stosuje operacji o nieuzgodnionej tożsamości.
 Cała sesja pozostaje wstrzymana przy brakującym źródle, nieobsługiwanej
 jednostce, nierozwiązanym konflikcie lub przekroczeniu limitu sesji. Zapis
 uprawnia wyłącznie do zaakceptowanych UID operacji. Dane nie są podstawiane
@@ -90,3 +90,18 @@ lokalnego zaufania ani nie upoważnia do zastosowania danych. Odbiorca sprawdza,
 że wymagane źródła istnieją w kontekście i zostały zastosowane albo jawnie
 rozstrzygnięte. Lokalna więź z urządzeniem powstaje wyłącznie przy świadomym
 zatwierdzeniu z uwierzytelnioną tożsamością.
+
+
+## Niezależne bazy 6C
+
+Intencja keep-independent zatwierdza pełny sprawdzony plan przyjęcia
+niezależnych rekordów o rozłącznych tożsamościach. Zbieżność nazwy klienta
+lub daty wizyty nie bierze udziału w planowaniu. Ten sam klucz z odrębnymi
+korzeniami lub z tombstone wymaga świadomej decyzji z dodatkowym dowodem,
+nawet gdy migawki mają tę samą treść. Do tego czasu cały wskazany plan
+pozostaje wstrzymany i źródłowe historie pozostają dostępne. Nie tworzymy
+niszczącej decyzji połączenia. Wyłącznie identyczne fabryczne ustawienia,
+kategorie, reguły i szablony można potwierdzić bez zmiany ich wartości
+oraz bez uznania za udowodnione wspólne pochodzenie. Odmienne wartości i
+czasy powstania szablonów są widoczną blokadą. Pakiet zawierający odrębne,
+wcześniej przyjęte tożsamości zbiorów wymaga osobnego uzgodnienia.

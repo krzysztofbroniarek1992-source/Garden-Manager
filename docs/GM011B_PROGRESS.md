@@ -868,3 +868,12 @@ operacje są zapisywane atomowo przez istniejącego odbiorcę. Przypadek pustego
 celu wymaga zgodności całej przenośnej projekcji i zachowuje blokady adapterów.
 Implementacja wymaga wyniku CI. Następny checkpoint to 6C, decyzje dla
 niezależnych baz bez fabrykowania wspólnych korzeni.
+
+### 6C — jawna decyzja przy odrębnych bazach
+
+Intencja keep-independent obejmuje rozłączne tożsamości z pełnym replay.
+Kolidujące korzenie, tombstones, nieuzgodnione rachunki i nieobsługiwane
+jednostki blokują cały plan. Fabryczne rekordy można potwierdzić w obu
+dziennikach wyłącznie przy identycznej wartości, bez uznania ich za wspólną
+historię. Następny checkpoint to 6D, dowody tożsamości rachunków i oddzielna
+ocena transakcji.

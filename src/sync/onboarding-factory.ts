@@ -12,9 +12,13 @@ import { businessRecords } from "./records";
 export function applyFactoryBootstrap(data: Data, materialized: ReplicaLog, operation: Operation): Data | null {
   if (operation.resolution) return null;
   const records = businessRecords(data);
-  if (!operation.changes.every(change => change.before === null && isFactoryRecord(change.key, change.after) &&
-      isFactoryRecord(change.key, records.get(change.key) ?? null) &&
-      recordView(materialized, change.key).status === "missing")) return null;
+  if (!operation.changes.every(change => {
+    const current = records.get(change.key) ?? null;
+    const history = recordView(materialized, change.key);
+    if (change.before !== null || !isFactoryRecord(change.key, change.after) || !isFactoryRecord(change.key, current)) return false;
+    return history.status === "missing" ||
+      history.status === "value" && same(history.value, current) && same(change.after, current);
+  })) return null;
   let next = data;
   for (const change of operation.changes) {
     if (same(change.after, records.get(change.key))) continue;

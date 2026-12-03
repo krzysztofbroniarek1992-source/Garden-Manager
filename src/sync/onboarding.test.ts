@@ -222,3 +222,58 @@ describe("GM-011B 6B atomic verified onboarding", () => {
     expect(await c.repo.readSyncJournal()).toBeNull();
   });
 });
+
+
+describe("GM-011B 6C independent databases", () => {
+  it("admits distinct clients and visits without changing either original identity or audit", async () => {
+    const [a, b] = await Promise.all([replica(0), replica(1)]);
+    for (const [label, target] of [["a", a], ["b", b]] as const) {
+      await target.repo.enableSyncJournal(target.id);
+      const client = { ...owner("customer-" + label), name: "Synthetic same name" };
+      const garden = { id: "garden-" + label, clientId: client.id, name: "Synthetic garden", address: "", notes: "", area: 100, zones: [] };
+      await target.repo.command(store => store.saveClient(client, null));
+      await target.repo.command(store => store.saveGarden(garden, null));
+      await target.repo.command(store => store.saveJob({
+        id: "job-" + label, gardenId: garden.id, title: "Synthetic visit", date: "2026-11-23", time: "09:00",
+        status: "planned", billing: "fixed", rate: 100, fixedPrice: 200, seconds: 0,
+        materials: [], notes: "", activities: [], settlement: null,
+      }));
+    }
+    const aBefore = await a.repo.read(), bBefore = await b.repo.read();
+    const source = await a.repo.captureSyncOnboarding(a.device);
+    const plan = await b.repo.previewSyncAdmission(b.device, source, a.device, b.id);
+    expect(plan).toMatchObject({ kind: "independent", intent: "keep-independent", application: { blocked: [] } });
+    await b.repo.commitSyncAdmission(b.device, source, a.device, {
+      id: crypto.randomUUID(), token: plan.token, targetInstallation: b.id, stateRevision: plan.localRevision,
+      receiverRevision: plan.receiverRevision, intent: "keep-independent",
+    });
+    const data = (await b.repo.read()).data;
+    expect(data.clients).toEqual(expect.arrayContaining([...aBefore.data.clients, ...bBefore.data.clients]));
+    expect(data.clients).toHaveLength(2);
+    expect(data.gardens).toEqual(expect.arrayContaining([...aBefore.data.gardens, ...bBefore.data.gardens]));
+    expect(data.jobs).toEqual(expect.arrayContaining([...aBefore.data.jobs, ...bBefore.data.jobs]));
+    expect(await a.repo.read()).toEqual(aBefore);
+  });
+
+  it("blocks same-ID roots with identical content and a tombstone against an independent live record", async () => {
+    const [a, b] = await Promise.all([replica(0), replica(1)]);
+    const client = owner("independent-id");
+    for (const target of [a, b]) {
+      await target.repo.enableSyncJournal(target.id);
+      await target.repo.command(store => store.saveClient(client, null));
+    }
+    for (const deleted of [false, true]) {
+      if (deleted) await b.repo.command(store => store.deleteClient(client.id));
+      const original = await b.repo.read(), journal = await b.repo.readSyncJournal();
+      const offer = await a.repo.captureSyncOnboarding(a.device);
+      const draft = await b.repo.previewSyncAdmission(b.device, offer, a.device, b.id);
+      expect(draft.application.blocked[0].reason).toContain("IDENTITY_REVIEW");
+      await expect(b.repo.commitSyncAdmission(b.device, offer, a.device, {
+        id: crypto.randomUUID(), token: draft.token, targetInstallation: b.id, stateRevision: draft.localRevision,
+        receiverRevision: draft.receiverRevision, intent: "keep-independent",
+      })).rejects.toThrow("bezpieczny plan");
+      expect(await b.repo.read()).toEqual(original);
+      expect(await b.repo.readSyncJournal()).toEqual(journal);
+    }
+  });
+});

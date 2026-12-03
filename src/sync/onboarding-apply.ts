@@ -3,7 +3,7 @@ import { appendLocal, canonical, dotId, newLog, same } from "./causal";
 import type { JournalState } from "./journal";
 import { SyncError, syncLimits, type Json, type Operation } from "./model";
 import {
-  makeOnboardingOffer, previewOnboarding,
+  isFactoryRecord, makeOnboardingOffer, previewOnboarding,
   type OnboardingBinding, type OnboardingDevice, type OnboardingOffer, type OnboardingPlan, type OnboardingProvenance,
 } from "./onboarding";
 import {
@@ -13,7 +13,7 @@ import {
 import { sha256 } from "./packets";
 import { checkReportOperations, documentRegistry, type ReportCheck } from "./report-documents";
 import { businessRecords } from "./records";
-import { commitReceived, initialReceiver, planReceived, receiveDurably, type ReceiverContext } from "./receiver";
+import { commitReceived, initialReceiver, planReceived, receiveDurably, type AdmissionScope, type ReceiverContext } from "./receiver";
 import type { CommitReceipt, ReceiverState } from "./receiver-model";
 
 export interface AdmissionSnapshot {
@@ -62,14 +62,15 @@ export function replayAdmission(receiver: ReceiverState | null, request: Admissi
   return structuredClone(old);
 }
 
-function execute(c: ReceiverContext, operations: Operation[], checks: ReportCheck[], factory: boolean) {
+function execute(c: ReceiverContext, operations: Operation[], checks: ReportCheck[], intent: AdmissionIntent) {
   if (operations.length > syncLimits.waiting) throw new SyncError("LIMIT", "Historia przekracza limit jednej sesji onboardingu.");
   const approved = new Set(operations.map(op => op.id));
   const receiving = receiveDurably(c, operations);
   if (receiving.rejected.length) refuse("Co najmniej jedna oryginalna operacja została odrzucona.");
   c.receiver.reportChecks = checks;
   c.receiver.reportAvailability = documentRegistry(c.journal.log, checks);
-  const scope = { operations: approved, factory };
+  const scope: AdmissionScope = { operations: approved,
+    factory: intent === "bootstrap-empty" ? "empty" : intent === "keep-independent" ? "equal" : null };
   const proposal = planReceived(c, scope);
   const committed: Pick<CommitReceipt, "operations" | "resolved"> = proposal.plan ?
     commitReceived(c, proposal.plan.id, scope) : { operations: [], resolved: [] };
@@ -111,7 +112,10 @@ export async function prepareAdmission(snapshot: AdmissionSnapshot, peer: Onboar
     plan.kind = "incompatible";
     plan.reason = "Tożsamość bieżącego urządzenia zmieniła się od poprzedniego onboardingu.";
   }
-  if (source && operations.length && journal?.log.installation === targetInstallation && plan.kind === "shared-history") intent = "join-shared";
+  if (source && operations.length && journal?.log.installation === targetInstallation) {
+    if (plan.kind === "shared-history") intent = "join-shared";
+    if (plan.kind === "independent") intent = "keep-independent";
+  }
   if (source && operations.length && !journal && plan.kind === "empty-target" && plan.source === "peer" &&
       source.log.installation !== targetInstallation && !Object.hasOwn(source.log.known, targetInstallation)) intent = "bootstrap-empty";
   if (intent) {
@@ -121,9 +125,21 @@ export async function prepareAdmission(snapshot: AdmissionSnapshot, peer: Onboar
       receiver: structuredClone(snapshot.receiver ?? initialReceiver(shadowJournal)),
     };
     try {
+      if (intent === "keep-independent") {
+        const records = businessRecords(snapshot.data), combined = [...shadowJournal.log.operations, ...operations];
+        for (const record of plan.records) {
+          if (record.kind !== "identity-conflict" && !(record.kind === "unproven" && record.present === "both")) continue;
+          const current = records.get(record.key) ?? null;
+          const identicalFactoryPreset = record.equalContent && isFactoryRecord(record.key, current) &&
+            combined.every(op => op.changes.every(change => change.key !== record.key ||
+              !op.resolution && change.before === null && same(change.after, current)));
+          if (!identicalFactoryPreset)
+            refuse("IDENTITY_REVIEW: Rekord " + record.key + " ma niezależne korzenie. Wynik wymaga osobnego dowodu.");
+        }
+      }
       const byId = new Map([...shadowJournal.log.operations, ...operations].map(op => [op.id, op]));
       checks = await checkReportOperations([...byId.values()]);
-      ({ blocked, applied, resolved } = execute(shadow, operations, checks, intent === "bootstrap-empty"));
+      ({ blocked, applied, resolved } = execute(shadow, operations, checks, intent));
       selectDataset(shadow.journal.log, targetInstallation);
       if (intent === "bootstrap-empty" && !blocked.length) {
         const candidate = await makeOnboardingOffer({ ...snapshot, data: shadow.data, journal: shadow.journal,
@@ -154,7 +170,7 @@ export function commitAdmission(c: ReceiverContext, prepared: PreparedAdmission,
     refuse("Podgląd lub decyzja onboardingu jest nieaktualna.");
   if (p.application.blocked.length) refuse("Co najmniej jeden członek planu pozostaje zablokowany.");
   const startingRevision = c.revision;
-  const applied = execute(c, prepared.operations, prepared.checks, request.intent === "bootstrap-empty");
+  const applied = execute(c, prepared.operations, prepared.checks, request.intent);
   if (!same(applied, p.application) || portable(c.data) !== prepared.output)
     refuse("Odtworzony wynik różni się od zatwierdzonego planu.");
   const datasetId = selectDataset(c.journal.log, request.id);
