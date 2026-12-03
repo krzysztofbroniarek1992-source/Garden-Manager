@@ -1,5 +1,5 @@
 import type { AccountPolicy } from "./csv-account";
-import type { Expense, ExpenseData, ExpenseImport } from "../expenses/model";
+import { normalized, type Expense, type ExpenseData, type ExpenseImport } from "../expenses/model";
 
 /** Risk detection, NEVER an equivalence relation or an automatic merge.
  * Profiles are namespaces, not verified account identities. No name/date/amount
@@ -17,7 +17,7 @@ export function bankRisk(before:ExpenseData, added:Expense[], imports:ExpenseImp
       if (differentProfiles && !relation)
         return "CSV_PROFILE_SCOPE: Nieuzgodnione profile rachunków. Wymagane jawne uzgodnienie przed dodaniem kosztu.";
       if (relation && relation !== "different") {
-        if (a.transactionId && a.transactionId === b.transactionId)
+        if (a.transactionId && b.transactionId && normalized(a.transactionId) === normalized(b.transactionId))
           return "CSV_DUPLICATE_IDENTITY: Zgodny bankowy identyfikator na potwierdzonym rachunku. Nie dodano drugiego wydatku.";
         if (relation !== "same-stable-bank-ids" || !a.transactionId || !b.transactionId)
           return "CSV_AMBIGUOUS_ROW: Potwierdzenie rachunku nie potwierdza tożsamości transakcji.";

@@ -894,3 +894,7 @@ Test Chromium odczytuje dokładny checkpoint i oryginalny receipt po restarcie
 procesu. Wspólna historia jednego rekordu nie odblokowuje odrębnych korzeni
 innego. Macierz GM011B_ONBOARDING.md wskazuje zakres wdrożenia i konkretne
 blokady, które nadal wymagają osobnego adaptera lub dowodu.
+
+Przegląd końcowy 6E wykrył rozbieżność między porównaniem bankowego ID
+między profilami a jego normalizacją w zwykłym imporcie. Obie ścieżki
+używają teraz tej samej funkcji. Regresja sprawdza duplikat z odstępami.

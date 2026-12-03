@@ -120,7 +120,8 @@ Sprzeczne dowody oraz zmiany profilu wstrzymują użycie wcześniejszej decyzji.
 
 Istniejąca reguła bankRisk nadal kontroluje zarówno lokalny import, jak
 i obce wydatki stosowane przez applyBank. Dla tego samego rachunku wspólne
-ID w banku blokuje drugi koszt. Zgodne kwoty przy odrębnych, potwierdzonych
+ID w banku blokuje drugi koszt. Porównanie korzysta z tej samej normalizacji
+Unicode i odstępów, której używa zwykły import. Zgodne kwoty przy odrębnych, potwierdzonych
 stabilnych ID nie oznaczają duplikatu. Brak ID lub brak dowodu jego stabilności
 wstrzymuje rozstrzygnięcie transakcji nawet przy potwierdzonym rachunku.
 Dla odrębnych rachunków ID mogą się powtarzać, ale ten sam plik i wiersz

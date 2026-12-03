@@ -461,8 +461,9 @@ describe("GM-011B 6D explicit account identity", () => {
     expect(await stage(a, bImport)).toMatchObject({ stage: "applied" });
   });
 
-  it("holds the same bank ID under different profile IDs after confirming a shared account", async () => {
-    const { a, bImport } = await pair({ rows: [{ line: 2, row: row(), error: "" }] });
+  it.each(["synthetic-tx-1", "  synthetic-tx-1  "])(
+    "holds bank ID %j under different profile IDs after confirming a shared account", async transactionId => {
+    const { a, bImport } = await pair({ rows: [{ line: 2, row: row({ transactionId }), error: "" }] });
     const first = await a.repo.previewCsvAccountIdentity(["account-a", "account-b"]);
     await a.repo.confirmCsvAccountIdentity({ ...first, id: crypto.randomUUID(), relation: "same-stable-bank-ids" });
     await a.repo.planSyncOperations();
