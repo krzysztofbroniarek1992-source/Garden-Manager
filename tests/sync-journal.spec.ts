@@ -1,4 +1,7 @@
-import { expect, test, type Page } from "@playwright/test";
+import { chromium, expect, test, type Page } from "@playwright/test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 const installation = "11111111-1111-4111-8111-111111111111";
 async function open(page: Page) {
   await page.goto("/"); await page.locator(".app-shell").waitFor();
@@ -316,4 +319,77 @@ test("GM-011B real IndexedDB keeps CSV account evidence separate from transactio
   });
   expect(observed).toEqual({ refusal: expect.stringContaining("CSV_DUPLICATE_IDENTITY"), count: 2, sum: 24690,
     ids: ["bank-1", "bank-2"], sameEvidence: true, evidenceCount: 1, contentVersion: 12 });
+});
+
+
+test("GM-011B Chromium restart retains evidence and the exact onboarding checkpoint", async ({ baseURL }) => {
+  const profile = await mkdtemp(join(tmpdir(), "gm-onboard-"));
+  let context = await chromium.launchPersistentContext(profile, { baseURL });
+  try {
+    let page = await context.newPage();
+    await open(page);
+    const prepared = await page.evaluate(async () => {
+      const atomic = "/src/data/atomic.ts", demo = "/src/data/demo.ts";
+      const { AtomicRepository } = await import(atomic);
+      const { createDemoData } = await import(demo);
+      const baseline = { ...createDemoData(new Date("2026-11-23T12:00:00Z")), clients: [], gardens: [], jobs: [], payments: [] };
+      const port = (key: string) => ({
+        getItem: (name: string) => localStorage.getItem(key + name),
+        setItem: (name: string, value: string) => localStorage.setItem(key + name, value),
+      });
+      const storage = port("process-onboard-");
+      storage.setItem("garden-manager:v1", JSON.stringify({ version: 12, data: baseline }));
+      const a = new AtomicRepository(storage, indexedDB, "process-onboard-a");
+      const b = new AtomicRepository(storage, indexedDB, "process-onboard-b");
+      await a.initialize();
+      const checkpoint = await b.initialize();
+      const aDevice = { id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", fingerprint: "a".repeat(64) };
+      const bDevice = { id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", fingerprint: "b".repeat(64) };
+      const installation = "22222222-2222-4222-8222-222222222222";
+      await a.enableSyncJournal("11111111-1111-4111-8111-111111111111");
+      await a.command((store: any) => store.saveClient({ id: "process-client", name: "Synthetic only", phone: "", email: "", notes: "" }, null));
+      const source = await a.captureSyncOnboarding(aDevice);
+      const plan = await b.previewSyncAdmission(bDevice, source, aDevice, installation);
+      if (plan.application.blocked.length) throw Error(JSON.stringify(plan.application.blocked));
+      const request = { id: crypto.randomUUID(), token: plan.token, targetInstallation: installation,
+        stateRevision: plan.localRevision, receiverRevision: plan.receiverRevision, intent: "bootstrap-empty" };
+      const receipt = await b.commitSyncAdmission(bDevice, source, aDevice, request);
+      await Promise.all([a.close(), b.close()]);
+      return { checkpoint, aDevice, bDevice, source, request, receipt };
+    });
+    await context.close();
+    context = await chromium.launchPersistentContext(profile, { baseURL });
+    page = await context.newPage();
+    await open(page);
+    const result = await page.evaluate(async ({ aDevice, bDevice, source, request }) => {
+      const atomic = "/src/data/atomic.ts", { AtomicRepository } = await import(atomic);
+      const storage = {
+        getItem: (name: string) => localStorage.getItem("process-onboard-" + name),
+        setItem: (name: string, value: string) => localStorage.setItem("process-onboard-" + name, value),
+      };
+      const repository = new AtomicRepository(storage, indexedDB, "process-onboard-b");
+      const receipt = await repository.commitSyncAdmission(bDevice, source, aDevice, request);
+      const db = await new Promise<IDBDatabase>((ok, fail) => {
+        const request = indexedDB.open("process-onboard-b");
+        request.onsuccess = () => ok(request.result);
+        request.onerror = () => fail(request.error);
+      });
+      const checkpoint = await new Promise<unknown>((ok, fail) => {
+        const tx = db.transaction("sync", "readonly"), row = tx.objectStore("sync").get("before-onboarding/" + request.id);
+        tx.oncomplete = () => ok(row.result);
+        tx.onabort = () => fail(tx.error);
+      });
+      const state = await repository.read();
+      db.close();
+      await repository.close();
+      return { receipt, checkpoint, count: state.data.clients.length, revision: state.revision };
+    }, prepared);
+    expect(result.receipt).toEqual(prepared.receipt);
+    expect(result.checkpoint).toEqual({ state: prepared.checkpoint, journal: null, receiver: null });
+    expect(result.count).toBe(1);
+    expect(result.revision).toBe(prepared.receipt.stateRevision);
+  } finally {
+    await context.close();
+    await rm(profile, { recursive: true, force: true });
+  }
 });

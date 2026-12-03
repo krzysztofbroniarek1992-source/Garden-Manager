@@ -125,7 +125,7 @@ export async function prepareAdmission(snapshot: AdmissionSnapshot, peer: Onboar
       receiver: structuredClone(snapshot.receiver ?? initialReceiver(shadowJournal)),
     };
     try {
-      if (intent === "keep-independent") {
+      if (intent !== "bootstrap-empty") {
         const records = businessRecords(snapshot.data), combined = [...shadowJournal.log.operations, ...operations];
         for (const record of plan.records) {
           if (record.kind !== "identity-conflict" && !(record.kind === "unproven" && record.present === "both")) continue;

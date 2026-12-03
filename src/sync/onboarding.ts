@@ -172,10 +172,12 @@ export async function previewOnboarding(
   const localByDot = new Map(left?.operations.map(op => [dotId(op), op]));
   const localById = new Map(left?.operations.map(op => [op.id, op]));
   const commonOperations: string[] = [];
+  const matchingOrigins = new Set<string>();
   let equivocation = false;
   for (const op of right?.operations ?? []) {
     const priorDot = localByDot.get(dotId(op)), priorId = localById.get(op.id);
     if (priorDot && same(priorDot, op)) {
+      matchingOrigins.add(op.id);
       if (businessOperation(op)) commonOperations.push(op.id);
     } else if (priorDot || priorId) equivocation = true;
   }
@@ -203,7 +205,7 @@ export async function previewOnboarding(
     for (const operation of operations) {
       if (operation.resolution) continue;
       for (const change of operation.changes) {
-        if (change.before !== null || change.after === null || isFactoryRecord(change.key, change.after)) continue;
+        if (change.before !== null || change.after === null) continue;
         const roots = result.get(change.key) ?? [];
         roots.push(operation.id);
         result.set(change.key, roots);
@@ -212,7 +214,6 @@ export async function previewOnboarding(
     for (const roots of result.values()) roots.sort();
     return result;
   };
-  const shared = new Set(commonOperations);
   const leftRecords = new Map(local.records.map(row => [row.key, row.sha256]));
   const rightRecords = new Map(peer.records.map(row => [row.key, row.sha256]));
   const leftRoots = recordRoots(left?.operations ?? []);
@@ -223,7 +224,7 @@ export async function previewOnboarding(
     const localRoots = leftRoots.get(key) ?? [], peerRoots = rightRoots.get(key) ?? [];
     const present = a && b ? "both" : a ? "local" : b ? "peer" : "history";
     const proven = !equivocation && localRoots.length > 0 && same(localRoots, peerRoots) &&
-      localRoots.every(id => shared.has(id));
+      localRoots.every(id => matchingOrigins.has(id));
     const both = Boolean(a || localRoots.length) && Boolean(b || peerRoots.length);
     const recordKind = proven ? "shared" : !both ? "independent" :
       localRoots.length && peerRoots.length ? "identity-conflict" : "unproven";

@@ -30,3 +30,22 @@ export function applyFactoryBootstrap(data: Data, materialized: ReplicaLog, oper
   validateData(next);
   return next;
 }
+
+
+/** Settings are authorized solely as part of a complete empty-target replay.
+ * No rate is applied to an existing visit or written to an existing dataset. */
+export function applyBootstrapRate(data: Data, materialized: ReplicaLog, known: ReplicaLog,
+  operation: Operation): Data | null {
+  if (operation.resolution || operation.changes.length !== 1) return null;
+  const change = operation.changes[0], value = change.after;
+  if (change.key !== "settings/business" || !value || typeof value !== "object" || Array.isArray(value) ||
+      Object.keys(value).length !== 1 || typeof value.hourlyRate !== "number" ||
+      !Number.isFinite(value.hourlyRate) || value.hourlyRate < 0 ||
+      recordView(known, change.key).status !== "value") return null;
+  const before = recordView(materialized, change.key);
+  if (before.status === "conflict" || !same(change.before, before.value) || (before.status === "missing" ?
+    !isFactoryRecord(change.key, data.settings) : !same(data.settings, before.value))) return null;
+  const next = { ...data, settings: { hourlyRate: value.hourlyRate } };
+  validateData(next);
+  return next;
+}

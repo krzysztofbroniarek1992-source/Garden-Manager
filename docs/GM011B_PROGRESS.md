@@ -886,3 +886,11 @@ wiążące się z konkretnymi wersjami profili, od oceny tożsamości transakcji
 Oryginalne identyfikatory oraz wydatki pozostają pod ochroną istniejącego
 adaptera. Checkpoint podlega regresji 6E wraz z ograniczeniami opisanymi w
 GM011B_ONBOARDING.md.
+
+### 6E — regresja onboardingu
+
+Testy pustego celu obejmują zakończenie pomiaru, zatwierdzone kwoty i wpłatę.
+Test Chromium odczytuje dokładny checkpoint i oryginalny receipt po restarcie
+procesu. Wspólna historia jednego rekordu nie odblokowuje odrębnych korzeni
+innego. Macierz GM011B_ONBOARDING.md wskazuje zakres wdrożenia i konkretne
+blokady, które nadal wymagają osobnego adaptera lub dowodu.

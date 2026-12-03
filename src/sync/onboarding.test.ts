@@ -131,6 +131,23 @@ describe("GM-011B 6B atomic verified onboarding", () => {
     const client = owner("bootstrap-client");
     await a.repo.enableSyncJournal(a.id);
     await a.repo.command(store => store.saveClient(client, null));
+    await a.repo.command(store => store.saveGarden({
+      id: "bootstrap-garden", clientId: client.id, name: "Synthetic only", address: "", notes: "", area: 100, zones: [],
+    }, null));
+    await a.repo.command(store => store.saveJob({
+      id: "bootstrap-visit", gardenId: "bootstrap-garden", title: "Synthetic only", date: "2026-11-23", time: "09:00",
+      status: "planned", billing: "hourly", rate: 100, fixedPrice: 0, seconds: 0, materials: [],
+      notes: "", activities: [], settlement: null,
+    }));
+    await a.repo.command(store => store.startTimer("bootstrap-visit"), () => 1000);
+    await a.repo.command(store => store.stopTimer(), () => 6000);
+    await a.repo.command(store => store.completeJob("bootstrap-visit"), () => 7000);
+    await a.repo.command(store => store.approveSettlement("bootstrap-visit", 25000, "manual"), () => 8000);
+    await a.repo.command(store => store.savePayment({
+      id: "bootstrap-payment", jobId: "bootstrap-visit", amountCents: 5000,
+      method: "cash", receivedDate: "2026-11-23", note: "Synthetic only",
+    }, null));
+    await a.repo.command(store => store.setRate(160));
     const aState = await a.repo.read(), aOffer = await a.repo.captureSyncOnboarding(a.device);
     const plan = await b.repo.previewSyncAdmission(b.device, aOffer, a.device, b.id);
     expect(plan).toMatchObject({ kind: "empty-target", intent: "bootstrap-empty", application: { blocked: [] } });

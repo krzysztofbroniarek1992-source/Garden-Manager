@@ -55,7 +55,7 @@ aplikację, która jeszcze nie zapisywała markera.
 | 6B. Wypełnienie pustej bazy i dołączenie wspólnej historii | Implementacja do kontroli CI | onboarding.test.ts i sync-journal.spec.ts. |
 | 6C. Niezależne bazy | Implementacja do kontroli CI | onboarding.test.ts, keep-independent. |
 | 6D. Rachunki CSV | Implementacja do kontroli CI | bank.test.ts i sync-journal.spec.ts. |
-| 6E. Odbiór techniczny | Otwarte | Trzy trwałe repliki, Chromium i pełna regresja końcowego SHA. |
+| 6E. Odbiór techniczny | Weryfikacja CI | Trzy trwałe repliki, restart procesu Chromium i pełna regresja końcowego SHA. |
 
 
 ## Zatwierdzanie 6B
@@ -126,3 +126,25 @@ wstrzymuje rozstrzygnięcie transakcji nawet przy potwierdzonym rachunku.
 Dla odrębnych rachunków ID mogą się powtarzać, ale ten sam plik i wiersz
 pozostaje blokadą. Żaden przypadek nie przepisuje origin ani oryginalnego
 identyfikatora wydatku. Nie są przechowywane surowe numery rachunków.
+
+
+## Macierz odbioru 6E
+
+| Kryterium | Zakres | Test lub docelowa blokada |
+| --- | --- | --- |
+| Pusty cel, źródło bez zmian, kolejna replika, zwykła edycja | Pełny replay zatwierdzalnych operacji. Lokalną stawkę źródła odtwarza ścieżka pustego celu bez przeliczenia wizyt. | onboarding.test.ts, real IndexedDB atomically bootstraps |
+| Wspólna historia i różne korzenie obok niej | Dokładne oryginalne operacje. Dla pozostałych rekordów nadal wymagane osobne potwierdzenie tożsamości albo zgodny fabryczny preset. | onboarding.test.ts |
+| Niezależni klienci i wizyty | Odrębne oryginalne klucze i identyczne presety. | onboarding.test.ts |
+| Identyczne migawki, usunięcie kontra niezależna wersja, sprzeczne zbiory | Trwałość źródeł i bezpieczna odmowa połączenia. | onboarding.test.ts |
+| Kopia biznesowa, restore-review i niezgodne urządzenie | Rozróżnienie bez odblokowania przywróconej historii. | onboarding.test.ts, real IndexedDB onboarding preview |
+| Rachunki i transakcje CSV | Jawna relacja profili, odrębna ochrona identyfikatorów transakcji, relay oryginalnego dowodu. | bank.test.ts i real IndexedDB CSV account evidence |
+| CAS, restart, quota, abort, utracony wynik | Checkpoint zachowany dokładnie, ponowienie zwraca oryginalny receipt. | onboarding.test.ts, sync-journal.spec.ts |
+| Czas, rozliczenia, wpłaty, raporty i zdjęcia | Chronione istniejącymi adapterami. Stan nieobsługiwanej projekcji wstrzymuje bootstrap w całości. | onboarding.test.ts, sync-reports.spec.ts, sync-resolutions.spec.ts, sync-time-branches.spec.ts |
+
+Wciąż blokowane są starsze seedy zawierające nieobsługiwane jednostki.
+Dotyczy to między innymi podglądu bazy z niestandardowymi szablonami,
+harmonogramem lub audytem raportów, którego odbiorca nie może zastosować
+z oryginalnych operacji. Nie można zastąpić samego rekordu, ani potwierdzić
+go jako applied w celu obejścia blokady. Ustawienia stawki mogą być
+odtworzone w pustym celu jako część weryfikowanej projekcji. Rozbieżne
+stawki istniejących baz nie są wybierane automatycznie.

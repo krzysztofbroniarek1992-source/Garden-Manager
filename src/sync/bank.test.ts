@@ -470,6 +470,15 @@ describe("GM-011B 6D explicit account identity", () => {
     expect(cost((await a.repo.read()).data)).toBe(12345);
   });
 
+  it("keeps a transaction without an ID blocked even after confirming the profiles refer to one account", async () => {
+    const { a, bImport } = await pair({ rows: [{ line: 2, row: row({ transactionId: null }), error: "" }] });
+    const first = await a.repo.previewCsvAccountIdentity(["account-a", "account-b"]);
+    await a.repo.confirmCsvAccountIdentity({ ...first, id: crypto.randomUUID(), relation: "same-stable-bank-ids" });
+    await a.repo.planSyncOperations();
+    expect(await stage(a, bImport)).toMatchObject({ stage: "blocked", reason: expect.stringContaining("CSV_AMBIGUOUS_ROW") });
+    expect(cost((await a.repo.read()).data)).toBe(12345);
+  });
+
   it("allows explicit distinct accounts with overlapping bank IDs and rejects stale or altered evidence", async () => {
     const { a, bImport } = await pair({ rows: [{ line: 2, row: row(), error: "" }] });
     const first = await a.repo.previewCsvAccountIdentity(["account-a", "account-b"]);

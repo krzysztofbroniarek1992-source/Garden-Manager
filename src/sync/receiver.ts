@@ -1,6 +1,6 @@
 import { csvAccountEvidence, csvAccountPolicy, isCsvAccountKey } from "./csv-account";
 import { admissionEvidence, isAdmissionKey, validateAdmissionReceipts } from "./onboarding-evidence";
-import { applyFactoryBootstrap } from "./onboarding-factory";
+import { applyBootstrapRate, applyFactoryBootstrap } from "./onboarding-factory";
 import { applyGroupDecision, buildGroupChanges, hasGroupDecision, previewGroupScope, previewRecoveryScope, validateGroupEvidence, validateGroupRequest, verifyGroupDecision, type GroupDecisionRequest } from "./group-decision";
 import { groupBusinessWrites, groupDecisionKey, planResolutionGroup } from "./group-plan";
 import { timeBranch } from "./time-branch-model";
@@ -367,7 +367,8 @@ function simulate(c: ReceiverContext, admission?: AdmissionScope) {
           log.operations.push(o); ids.add(id); actions.push(id);
           row.stage = "planned"; row.reason = ""; progress = true; continue;
         }
-        const factory = admission?.factory ? applyFactoryBootstrap(data, log, o) : null;
+        const factory = admission?.factory ? applyFactoryBootstrap(data, log, o) ??
+          (admission.factory === "empty" ? applyBootstrapRate(data, log, c.journal.log, o) : null) : null;
         if (factory) {
           data = factory; log.operations.push(o); ids.add(id); actions.push(id);
           row.stage = "planned"; row.reason = ""; progress = true; continue;
