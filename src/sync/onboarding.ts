@@ -62,7 +62,7 @@ const bytes = (value: string) => new TextEncoder().encode(value);
 const digest = (value: unknown) => sha256(bytes(canonical(value)));
 
 const defaults = initialExpenseData();
-const factoryExpenses = new Map([
+const factoryExpenses = new Map<string, unknown>([
   ...defaults.expenseCategories.map(row => ["expenseCategories/" + encodeURIComponent(row.id), row] as const),
   ...defaults.expenseRules.map(row => ["expenseRules/" + encodeURIComponent(row.id), row] as const),
 ]);

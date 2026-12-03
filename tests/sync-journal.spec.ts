@@ -156,3 +156,43 @@ test("GM-011B real photo blobs and full ZIP remain separate from journal identit
   expect(result).toEqual({ photosSame: true, imageSame: true, restoredPhotos: 1, businessCopyHasIdentity: false,
     journalHasPhotoId: false, mode: "restore-review", restoreCount: 1, version: 12 });
 });
+
+
+test("GM-011B onboarding preview distinguishes a blank replica from an independent restored copy", async ({ page }) => {
+  await open(page);
+  const versions = await page.evaluate(async () => {
+    const atomic = "/src/data/atomic.ts", demo = "/src/data/demo.ts";
+    const { AtomicRepository } = await import(atomic);
+    const { createDemoData } = await import(demo);
+    const snapshot = { ...createDemoData(new Date("2026-11-23T12:00:00Z")), clients: [], gardens: [], jobs: [], payments: [] };
+    const storage = (label: string) => ({
+      getItem: (key: string) => localStorage.getItem(label + ":" + key),
+      setItem: (key: string, value: string) => localStorage.setItem(label + ":" + key, value),
+    });
+    const replica = async (label: string) => {
+      const port = storage(label);
+      port.setItem("garden-manager:v1", JSON.stringify({ version: 12, data: snapshot }));
+      const repo = new AtomicRepository(port, indexedDB, "onboarding-preview-" + label);
+      await repo.initialize();
+      return repo;
+    };
+    const [a, b, c] = await Promise.all(["a", "b", "c"].map(replica));
+    const aId = { id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", fingerprint: "a".repeat(64) };
+    const bId = { id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", fingerprint: "b".repeat(64) };
+    const cId = { id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", fingerprint: "c".repeat(64) };
+    await a.command((store: any) => store.saveClient({ id: "synthetic-onboarding", name: "Synthetic only", phone: "", email: "", notes: "" }, null));
+    await a.enableSyncJournal("11111111-1111-4111-8111-111111111111");
+    const aOffer = await a.captureSyncOnboarding(aId), bBefore = await b.read();
+    const empty = await b.previewSyncOnboarding(bId, aOffer, aId);
+    const unchanged = JSON.stringify(await b.read()) === JSON.stringify(bBefore);
+    const aState = await a.read(), cState = await c.read();
+    await c.command((store: any) => store.restoreSnapshot(aState.data, JSON.stringify(cState.data)));
+    await c.close();
+    const restored = new AtomicRepository(storage("c"), indexedDB, "onboarding-preview-c");
+    const copy = await restored.previewSyncOnboarding(cId, aOffer, aId);
+    const peerHasJournal = await b.readSyncJournal();
+    await Promise.all([a.close(), b.close(), restored.close()]);
+    return { empty: empty.kind, copy: copy.kind, unchanged, peerHasJournal };
+  });
+  expect(versions).toEqual({ empty: "empty-target", copy: "business-copy", unchanged: true, peerHasJournal: null });
+});

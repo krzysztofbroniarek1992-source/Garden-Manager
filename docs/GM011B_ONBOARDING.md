@@ -51,7 +51,7 @@ aplikację, która jeszcze nie zapisywała markera.
 
 | Punkt | Stan | Dowód |
 | --- | --- | --- |
-| 6A. Podgląd i rozpoznawanie źródła | Implementacja do kontroli CI | onboarding.test.ts, captureSyncOnboarding |
+| 6A. Podgląd i rozpoznawanie źródła | Implementacja do kontroli CI | onboarding.test.ts, sync-journal.spec.ts, captureSyncOnboarding |
 | 6B. Wypełnienie pustej bazy i dołączenie wspólnej historii | Otwarte | Kontrolowany zapis operacji, trwałe potwierdzenie, CAS i restart. |
 | 6C. Niezależne bazy | Otwarte | Jawna decyzja dla bezpiecznych przypadków oraz odmowa bez dowodu wspólnej tożsamości. |
 | 6D. Rachunki CSV | Otwarte | Niezmienny dowód powiązania rachunku, odrębna ocena transakcji i dotychczasowe reguły bankowe. |
