@@ -1,3 +1,4 @@
+import { csvAccountPolicy } from "./csv-account";
 import { validateTimeBranchLinks } from "./time-branch-model";
 import { hasOwnedTimeBranch,ownedTimerMutation } from "./time-branches";
 import type { Data } from "../domain";
@@ -81,7 +82,7 @@ export function captureJournal(journal: JournalState, before: Data, after: Data,
     protectRemoteMeasurement(before,after);
     const old=new Set(before.expenses.map(e=>e.id));
     const added=after.expenses.filter(e=>e.source==="csv" && e.origin && !old.has(e.id));
-    const risk=bankRisk(before,added,after.expenseImports,false);
+    const risk=added.length ? bankRisk(before,added,after.expenseImports,false,csvAccountPolicy(journal.log, before.expenseProfiles)) : null;
     if(risk)throw new SyncError("CONFLICT",risk);
   }
   let result:ReturnType<typeof appendLocal>;

@@ -96,3 +96,11 @@ operację. Odbiorca sprawdza zgodność źródeł i audytu, a prefiks już zasto
 pozostawia bez ponownego zapisu. Brak lub zmiana źródła powoduje odmowę całej
 grupy. Nowe importy, niezależne profile i niepotwierdzone tożsamości rachunków
 pozostają objęte zwykłymi blokadami bankowymi.
+
+### Świadome powiązanie profili w punkcie 6D
+
+Podgląd i dowód w GM011B_ONBOARDING.md wiążą korzeń oraz bieżącą wersję każdego
+profilu. Bramka bankowa rozróżnia ułożenie rachunków i dowód tożsamości
+transakcji. Porównanie różnych bankowych ID ma znaczenie wyłącznie po
+osobnym potwierdzeniu stabilności tych ID dla wspólnego rachunku. Pełny
+kontekst, dowody i oryginalne wydatki pozostają rozłączne i niezmienione.

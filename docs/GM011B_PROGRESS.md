@@ -877,3 +877,12 @@ jednostki blokują cały plan. Fabryczne rekordy można potwierdzić w obu
 dziennikach wyłącznie przy identycznej wartości, bez uznania ich za wspólną
 historię. Następny checkpoint to 6D, dowody tożsamości rachunków i oddzielna
 ocena transakcji.
+
+### 6D — tożsamości rachunków CSV
+
+Dodano lokalne potwierdzenie relacji profili z CAS i oryginalnym dowodem
+przekazywalnym przez dziennik. Bramka CSV odróżnia potwierdzenie rachunku,
+wiążące się z konkretnymi wersjami profili, od oceny tożsamości transakcji.
+Oryginalne identyfikatory oraz wydatki pozostają pod ochroną istniejącego
+adaptera. Checkpoint podlega regresji 6E wraz z ograniczeniami opisanymi w
+GM011B_ONBOARDING.md.

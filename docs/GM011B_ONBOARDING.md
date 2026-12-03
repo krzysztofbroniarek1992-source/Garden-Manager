@@ -54,7 +54,7 @@ aplikację, która jeszcze nie zapisywała markera.
 | 6A. Podgląd i rozpoznawanie źródła | Sprawdzone w jednostkowych i Chromium | onboarding.test.ts, sync-journal.spec.ts, captureSyncOnboarding |
 | 6B. Wypełnienie pustej bazy i dołączenie wspólnej historii | Implementacja do kontroli CI | onboarding.test.ts i sync-journal.spec.ts. |
 | 6C. Niezależne bazy | Implementacja do kontroli CI | onboarding.test.ts, keep-independent. |
-| 6D. Rachunki CSV | Otwarte | Niezmienny dowód powiązania rachunku, odrębna ocena transakcji i dotychczasowe reguły bankowe. |
+| 6D. Rachunki CSV | Implementacja do kontroli CI | bank.test.ts i sync-journal.spec.ts. |
 | 6E. Odbiór techniczny | Otwarte | Trzy trwałe repliki, Chromium i pełna regresja końcowego SHA. |
 
 
@@ -105,3 +105,24 @@ kategorie, reguły i szablony można potwierdzić bez zmiany ich wartości
 oraz bez uznania za udowodnione wspólne pochodzenie. Odmienne wartości i
 czasy powstania szablonów są widoczną blokadą. Pakiet zawierający odrębne,
 wcześniej przyjęte tożsamości zbiorów wymaga osobnego uzgodnienia.
+
+
+## Rachunki CSV 6D
+
+Operator potwierdza odrębność rachunków albo zgodność dwóch profili. Podgląd
+pokazuje źródło i ostatnią wersję każdego profilu. Decyzja dla dwóch profili
+ze wspólnym rachunkiem rozróżnia przypadek z udowodnionymi stabilnymi ID
+bankowymi od przypadku bez dowodu ich znaczenia. Oryginalny UUID decyzji
+jest przekazywalny między replikami wraz z odwołaniem do obu korzeni i
+wersji. Sam dowód otrzymany od innej repliki nie włącza uprawnień bankowych
+odbiorcy. Własne zatwierdzenie jest wymagane na danej instalacji.
+Sprzeczne dowody oraz zmiany profilu wstrzymują użycie wcześniejszej decyzji.
+
+Istniejąca reguła bankRisk nadal kontroluje zarówno lokalny import, jak
+i obce wydatki stosowane przez applyBank. Dla tego samego rachunku wspólne
+ID w banku blokuje drugi koszt. Zgodne kwoty przy odrębnych, potwierdzonych
+stabilnych ID nie oznaczają duplikatu. Brak ID lub brak dowodu jego stabilności
+wstrzymuje rozstrzygnięcie transakcji nawet przy potwierdzonym rachunku.
+Dla odrębnych rachunków ID mogą się powtarzać, ale ten sam plik i wiersz
+pozostaje blokadą. Żaden przypadek nie przepisuje origin ani oryginalnego
+identyfikatora wydatku. Nie są przechowywane surowe numery rachunków.

@@ -1,3 +1,4 @@
+import type { AccountPolicy } from "./csv-account";
 import { validateReportHeaders } from "./report-registry";
 import type { Data } from "../domain";
 import type { Expense, ExpenseCategory, Versioned } from "../expenses/model";
@@ -110,7 +111,7 @@ function version(before:Versioned|undefined,after:Versioned) {
   if(before && (after.createdAt!==before.createdAt || after.revision<=before.revision))
     throw new ApplyBlocked("domain","Zmiana utraciłaby tożsamość lub rewizję rekordu.");
 }
-export function applyFinance(data:Data,values:Map<string,Json>,o:Operation):Data {
+export function applyFinance(data:Data,values:Map<string,Json>,o:Operation, accounts?: AccountPolicy):Data {
   financeEligibility(data,o);
   let next=structuredClone(data);
   const current=businessRecords(data);
@@ -125,7 +126,7 @@ export function applyFinance(data:Data,values:Map<string,Json>,o:Operation):Data
       version(old??undefined,value); next.expenseCategories=put(next.expenseCategories,value);
     }
   }
-  next=applyBank(next,changes);
+  next=applyBank(next,changes,accounts);
   for(const c of changes) {
     const {kind}=keyParts(c.key);
     if(kind==="expenses" && !csvExpense(c.after)) {

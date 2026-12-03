@@ -1,3 +1,4 @@
+import { csvAccountEvidence, csvAccountPolicy, isCsvAccountKey } from "./csv-account";
 import { admissionEvidence, isAdmissionKey, validateAdmissionReceipts } from "./onboarding-evidence";
 import { applyFactoryBootstrap } from "./onboarding-factory";
 import { applyGroupDecision, buildGroupChanges, hasGroupDecision, previewGroupScope, previewRecoveryScope, validateGroupEvidence, validateGroupRequest, verifyGroupDecision, type GroupDecisionRequest } from "./group-decision";
@@ -234,6 +235,7 @@ export function receiveDurably(c: ReceiverContext, incoming: readonly unknown[])
           }
         }
         if (o.changes.some(change => isAdmissionKey(change.key))) admissionEvidence(c.journal.log, o);
+        if (o.changes.some(change => isCsvAccountKey(change.key))) csvAccountEvidence(c.journal.log, o);
         c.journal.log=receive(c.journal.log,[o]); row.stage="verified"; row.reason="";
       } catch(e) {
         if (!(e instanceof SyncError)) throw e;
@@ -360,6 +362,11 @@ function simulate(c: ReceiverContext, admission?: AdmissionScope) {
           log.operations.push(o); ids.add(id); actions.push(id);
           row.stage = "planned"; row.reason = ""; progress = true; continue;
         }
+        if (o.changes.some(change => isCsvAccountKey(change.key))) {
+          csvAccountEvidence(c.journal.log, o);
+          log.operations.push(o); ids.add(id); actions.push(id);
+          row.stage = "planned"; row.reason = ""; progress = true; continue;
+        }
         const factory = admission?.factory ? applyFactoryBootstrap(data, log, o) : null;
         if (factory) {
           data = factory; log.operations.push(o); ids.add(id); actions.push(id);
@@ -471,7 +478,9 @@ function simulate(c: ReceiverContext, admission?: AdmissionScope) {
           if (view.status==="conflict") throw new ApplyBlocked("dependency","Brak rozstrzygnięcia poprzedniej wersji.");
           values.set(change.key,view.value);
         }
-        data=applyUnits(data,values,o); log.operations.push(o); ids.add(id); actions.push(id);
+        const accounts = o.changes.some(change => keyParts(change.key).kind === "expenses") ?
+          csvAccountPolicy(log, data.expenseProfiles) : undefined;
+        data=applyUnits(data,values,o,accounts); log.operations.push(o); ids.add(id); actions.push(id);
         row.stage="planned"; row.reason="";
         if (o.resolution) for (const p of ancestors) {
           const key=dotId(p); ids.add(key); resolved.set(key,o.id);

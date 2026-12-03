@@ -1,3 +1,4 @@
+import { csvAccountEvidence, csvAccountKey, previewCsvAccount, validateCsvAccountDecision, type AccountDecision, type AccountEvidence } from "../sync/csv-account";
 import { commitAdmission, emptyAdmissionJournal, prepareAdmission, replayAdmission, type AdmissionSnapshot } from "../sync/onboarding-apply";
 import { validateAdmissionRequest, type AdmissionRequest } from "../sync/onboarding-evidence";
 import { BUSINESS_RESTORE_MARKER, makeOnboardingOffer, previewOnboarding, type OnboardingBinding, type OnboardingDevice, type OnboardingOffer, type OnboardingProvenance } from "../sync/onboarding";
@@ -414,10 +415,10 @@ export class AtomicRepository {
   }
   /** One read transaction pins Data, journal, receiver and observed restores.
    * Digests are computed after the read completes and are bound to its revisions. */
-  private async onboardingSnapshot(device: OnboardingDevice, provenance: OnboardingProvenance): Promise<AdmissionSnapshot> {
+  private async readOnboardingState(provenance: OnboardingProvenance): Promise<Omit<AdmissionSnapshot, "device">> {
     const snapshot = await this.transaction("readonly", (state, stateStore, abort, sync) => {
-      const value: AdmissionSnapshot = { data: state.data, stateRevision: state.revision, receiverRevision: 0,
-        journal: null, receiver: null, device: structuredClone(device), provenance };
+      const value: Omit<AdmissionSnapshot, "device"> = { data: state.data, stateRevision: state.revision, receiverRevision: 0,
+        journal: null, receiver: null, provenance };
       const restore = stateStore.get(BUSINESS_RESTORE_MARKER);
       restore.onsuccess = () => {
         if (restore.result === true) value.provenance = "business-copy";
@@ -441,6 +442,54 @@ export class AtomicRepository {
       return { state, value };
     });
     return snapshot.value;
+  }
+
+  private async onboardingSnapshot(device: OnboardingDevice, provenance: OnboardingProvenance): Promise<AdmissionSnapshot> {
+    const identity = structuredClone(device);
+    return { ...await this.readOnboardingState(provenance), device: identity };
+  }
+
+  async previewCsvAccountIdentity(profileIds: readonly [string, string]) {
+    const ids = structuredClone(profileIds), snapshot = await this.readOnboardingState("local");
+    if (!snapshot.journal || snapshot.journal.mode !== "active" || snapshot.provenance === "business-copy")
+      throw new SyncError("PRECONDITION", "Wymagany jest aktywny dziennik bez restore-review.");
+    return previewCsvAccount(snapshot.journal.log, ids, snapshot.stateRevision, snapshot.receiverRevision);
+  }
+
+  async confirmCsvAccountIdentity(decision: AccountDecision) {
+    const request = structuredClone(decision), snapshot = await this.readOnboardingState("local");
+    validateCsvAccountDecision(request);
+    if (!snapshot.journal || snapshot.journal.mode !== "active" || snapshot.provenance === "business-copy")
+      throw new SyncError("PRECONDITION", "Wymagany jest aktywny dziennik bez restore-review.");
+    return this.syncTransition(c => {
+      const old = c.journal.log.operations.find(operation => operation.id === request.id);
+      if (old) {
+        const proof = csvAccountEvidence(c.journal.log, old);
+        const { version: _version, ...prior } = proof;
+        if (old.origin !== c.journal.log.installation || !same(prior, request))
+          throw new SyncError("EQUIVOCATION", "UUID wskazuje inną decyzję o rachunku.");
+        return proof;
+      }
+      const plan = previewCsvAccount(c.journal.log, [request.profiles[0].profileId, request.profiles[1].profileId],
+        c.revision, c.receiver.revision);
+      if (c.journal.mode !== "active" || plan.token !== request.token ||
+          plan.stateRevision !== request.stateRevision || plan.receiverRevision !== request.receiverRevision ||
+          !same(plan.profiles, request.profiles))
+        throw new SyncError("PRECONDITION", "Profile lub ich historia zmieniły się od podglądu.");
+      const e: AccountEvidence = { version: 1, ...request };
+      const written = appendLocal(c.journal.log,
+        [{ key: csvAccountKey(request.id), before: null, after: e as unknown as import("../sync/model").Json }],
+        { id: request.id });
+      if (!written.operation) throw new SyncError("INVALID", "Nie powstał dowód CSV.");
+      csvAccountEvidence(c.journal.log, written.operation);
+      c.journal.log = written.log;
+      c.journal.appliedLocal.push(dotId(written.operation));
+      c.revision++;
+      c.journal.lastRevision = c.revision;
+      c.receiver.revision++;
+      c.receiver.plan = null;
+      return e;
+    }, { checkpoint: request.id });
   }
 
   async captureSyncOnboarding(device: OnboardingDevice, provenance: OnboardingProvenance = "local") {

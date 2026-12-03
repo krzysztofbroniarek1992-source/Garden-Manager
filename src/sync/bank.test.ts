@@ -417,3 +417,72 @@ describe("GM-011B 5b CSV, three independent durable IndexedDB stores",()=>{
   });
 
 });
+
+
+describe("GM-011B 6D explicit account identity", () => {
+  async function pair(input: Input = {}) {
+    const [a, b, c] = await Promise.all([replica(0, true, false), replica(1, true, false), replica(2, true, false)]);
+    await addProfile(a, "account-a", "Synthetic same label");
+    await addProfile(b, "account-b", "Synthetic same label");
+    const aImport = (await importCsv(a, "source-a", { profileId: "account-a" }))!;
+    const bImport = (await importCsv(b, "source-b", { profileId: "account-b", statement: "d".repeat(64), file: "e".repeat(64),
+      rows: [{ line: 2, row: row({ transactionId: "synthetic-tx-2" }), error: "" }], ...input }))!;
+    await send(b, a);
+    expect(await stage(a, bImport)).toMatchObject({ stage: "blocked", reason: expect.stringContaining("CSV_PROFILE_SCOPE") });
+    return { a, b, c, aImport, bImport };
+  }
+  it("preserves equal-amount transactions with different bank IDs and relays the original account proof", async () => {
+    const { a, b, c, aImport, bImport } = await pair();
+    const aBefore = (await a.repo.read()).data, bBefore = (await b.repo.read()).data;
+    const review = await a.repo.previewCsvAccountIdentity(["account-b", "account-a"]);
+    const selection = { ...review, id: crypto.randomUUID(), relation: "same-stable-bank-ids" as const };
+    const accepted = await a.repo.confirmCsvAccountIdentity(selection);
+    await restart(a);
+    expect(await a.repo.confirmCsvAccountIdentity(selection)).toEqual(accepted);
+    expect((await a.repo.read()).data).toEqual(aBefore);
+    const plan = await a.repo.planSyncOperations();
+    expect(plan.plan).not.toBeNull();
+    await a.repo.applySyncPlan(plan.plan!.id);
+    const aAfter = (await a.repo.read()).data;
+    expect(cost(aAfter)).toBe(24690);
+    expect(aAfter.expenses).toEqual(expect.arrayContaining([...aBefore.expenses, ...bBefore.expenses]));
+    expect(aAfter.expenseImports).toEqual(expect.arrayContaining([...aBefore.expenseImports, ...bBefore.expenseImports]));
+    await send(a, b);
+    expect(await stage(b, aImport)).toMatchObject({ stage: "blocked", reason: expect.stringContaining("CSV_PROFILE_SCOPE") });
+    await send(b, c);
+    const proof = (await a.repo.readSyncJournal())!.log.operations.find(op => op.id === selection.id);
+    expect((await c.repo.readSyncJournal())!.log.operations.find(op => op.id === selection.id)).toEqual(proof);
+    expect(cost((await c.repo.read()).data)).toBe(12345);
+    const local = await c.repo.previewCsvAccountIdentity(["account-a", "account-b"]);
+    await c.repo.confirmCsvAccountIdentity({ ...local, id: crypto.randomUUID(), relation: "same-stable-bank-ids" });
+    const cp = await c.repo.planSyncOperations();
+    await c.repo.applySyncPlan(cp.plan!.id);
+    expect(cost((await c.repo.read()).data)).toBe(24690);
+    expect(await stage(a, bImport)).toMatchObject({ stage: "applied" });
+  });
+
+  it("holds the same bank ID under different profile IDs after confirming a shared account", async () => {
+    const { a, bImport } = await pair({ rows: [{ line: 2, row: row(), error: "" }] });
+    const first = await a.repo.previewCsvAccountIdentity(["account-a", "account-b"]);
+    await a.repo.confirmCsvAccountIdentity({ ...first, id: crypto.randomUUID(), relation: "same-stable-bank-ids" });
+    await a.repo.planSyncOperations();
+    expect(await stage(a, bImport)).toMatchObject({ stage: "blocked", reason: expect.stringContaining("CSV_DUPLICATE_IDENTITY") });
+    expect(cost((await a.repo.read()).data)).toBe(12345);
+  });
+
+  it("allows explicit distinct accounts with overlapping bank IDs and rejects stale or altered evidence", async () => {
+    const { a, bImport } = await pair({ rows: [{ line: 2, row: row(), error: "" }] });
+    const first = await a.repo.previewCsvAccountIdentity(["account-a", "account-b"]);
+    const forged = structuredClone(first);
+    forged.profiles[0].rootId = crypto.randomUUID();
+    await expect(a.repo.confirmCsvAccountIdentity({ ...forged, id: crypto.randomUUID(), relation: "different" })).rejects.toThrow("zmieniły");
+    await a.repo.command(store => store.saveClient({ id: "onboard-revision", name: "Synthetic only", phone: "", notes: "", email: "" }, null));
+    await expect(a.repo.confirmCsvAccountIdentity({ ...first, id: crypto.randomUUID(), relation: "different" })).rejects.toThrow("zmieniły");
+    const fresh = await a.repo.previewCsvAccountIdentity(["account-a", "account-b"]);
+    await a.repo.confirmCsvAccountIdentity({ ...fresh, id: crypto.randomUUID(), relation: "different" });
+    const ready = await a.repo.planSyncOperations();
+    await a.repo.applySyncPlan(ready.plan!.id);
+    expect(await stage(a, bImport)).toMatchObject({ stage: "applied" });
+    expect(cost((await a.repo.read()).data)).toBe(24690);
+  });
+});

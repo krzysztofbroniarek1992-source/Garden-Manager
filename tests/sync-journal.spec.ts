@@ -259,3 +259,61 @@ test("GM-011B real IndexedDB atomically bootstraps a blank database and returns 
   expect(result).toEqual({ refused: true, rollback: true, converged: true, sourcePreserved: true, replay: true,
     datasetPreserved: true });
 });
+
+
+test("GM-011B real IndexedDB keeps CSV account evidence separate from transaction identity", async ({ page }) => {
+  await open(page);
+  const observed = await page.evaluate(async () => {
+    const atomic = "/src/data/atomic.ts", demo = "/src/data/demo.ts", model = "/src/expenses/model.ts";
+    const { AtomicRepository } = await import(atomic);
+    const { createDemoData } = await import(demo);
+    const { defaultOptions, reviewRows, rulesKey } = await import(model);
+    const prefix = "onboarding-browser-bank:", key = "garden-manager:v1";
+    const storage = {
+      getItem: (name: string) => localStorage.getItem(prefix + name),
+      setItem: (name: string, value: string) => localStorage.setItem(prefix + name, value),
+    };
+    storage.setItem(key, JSON.stringify({ version: 12, data: createDemoData(new Date("2026-11-23T12:00:00Z")) }));
+    const repo = new AtomicRepository(storage, indexedDB, "onboarding-browser-bank");
+    await repo.initialize();
+    await repo.enableSyncJournal("11111111-1111-4111-8111-111111111111");
+    for (const id of ["csv-a", "csv-b"]) {
+      const options = defaultOptions();
+      options.mapping = { ...options.mapping, date: 0, amount: 1, counterparty: 2, description: 3, transactionId: 4 };
+      await repo.command((store: any) => store.saveExpenseProfile({ id, name: "Synthetic only",
+        options, headers: ["date", "amount", "party", "description", "bankId"], revision: 1,
+        archived: false, createdAt: 0, updatedAt: 0 }, null));
+    }
+    const add = async (target: any, profileId: string, sequence: string, bankId: string) => {
+      const { data } = await target.read();
+      const profile = data.expenseProfiles.find((item: any) => item.id === profileId);
+      const statementKey = sequence.repeat(64), fileHash = sequence.repeat(64);
+      const rows = reviewRows(data, profileId, statementKey, [{ line: 2, error: "",
+        row: { line: 2, date: "2026-11-23", signedCents: -12345, counterparty: "Synthetic only",
+          description: "Synthetic equal amount", transactionId: bankId, occurrence: 1 } }]);
+      return target.command((store: any) => store.importExpenses({ id: "import-" + sequence, profile, rulesKey: rulesKey(data),
+        statementKey, fileHash, filename: "synthetic.csv", requestKey: "f".repeat(64),
+        rows: rows.map((row: any) => ({ ...row, selected: true, status: "approved" })) }));
+    };
+    await add(repo, "csv-a", "a", "bank-1");
+    const plan = await repo.previewCsvAccountIdentity(["csv-b", "csv-a"]);
+    const request = { ...plan, id: crypto.randomUUID(), relation: "same-stable-bank-ids" };
+    const accepted = await repo.confirmCsvAccountIdentity(request);
+    await repo.close();
+    const restarted = new AtomicRepository(storage, indexedDB, "onboarding-browser-bank");
+    const repeated = await restarted.confirmCsvAccountIdentity(request);
+    await add(restarted, "csv-b", "b", "bank-2");
+    let refusal = "";
+    try { await add(restarted, "csv-b", "c", "bank-1"); }
+    catch (error) { refusal = (error as Error).message; }
+    const { data } = await restarted.read(), journal = await restarted.readSyncJournal();
+    await restarted.close();
+    return { refusal, count: data.expenses.length, sum: data.expenses.reduce((total: number, item: any) => total + item.amountCents, 0),
+      ids: data.expenses.map((item: any) => item.origin.transactionId).sort(),
+      sameEvidence: JSON.stringify(accepted) === JSON.stringify(repeated),
+      evidenceCount: journal.log.operations.filter((op: any) => op.id === request.id).length,
+      contentVersion: JSON.parse(storage.getItem(key)!).version };
+  });
+  expect(observed).toEqual({ refusal: expect.stringContaining("CSV_DUPLICATE_IDENTITY"), count: 2, sum: 24690,
+    ids: ["bank-1", "bank-2"], sameEvidence: true, evidenceCount: 1, contentVersion: 12 });
+});

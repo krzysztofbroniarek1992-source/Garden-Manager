@@ -1,3 +1,4 @@
+import type { AccountPolicy } from "./csv-account";
 import type { Data } from "../domain";
 import {
   defaultOptions, rowMatch, validateExpenseData,
@@ -126,7 +127,7 @@ function linked(i:ExpenseImport,e:Expense,duplicate=false) {
 }
 /** Does not create expenses from import rows or re-run classification rules.
  * Only original records in the approved operation may enter the candidate. */
-export function applyBank(data:Data,changes:Mutation[]):Data {
+export function applyBank(data:Data,changes:Mutation[], accounts?: AccountPolicy):Data {
   const work=changes.filter(bankMutation);
   if(!work.length)return data;
   const next=structuredClone(data);
@@ -175,7 +176,7 @@ export function applyBank(data:Data,changes:Mutation[]):Data {
     linked(i,e)(row);
   }
   const added=work.filter(c=>keyParts(c.key).kind==="expenses" && c.before===null).map(c=>c.after as unknown as Expense);
-  const risk=bankRisk(data,added,work.filter(c=>keyParts(c.key).kind==="expenseImports").map(c=>c.after as unknown as ExpenseImport));
+  const risk=bankRisk(data,added,work.filter(c=>keyParts(c.key).kind==="expenseImports").map(c=>c.after as unknown as ExpenseImport), true, accounts);
   if(risk)blocked(risk);
   return next;
 }
