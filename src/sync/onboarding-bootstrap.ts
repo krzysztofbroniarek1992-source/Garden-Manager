@@ -4,7 +4,7 @@ import { keyParts } from "./basic";
 import { covers, recordView, same } from "./causal";
 import { validateFinanceValue } from "./finance";
 import { SyncError, type Json, type Operation, type ReplicaLog } from "./model";
-import { emptyOnboardingTarget } from "./onboarding";
+import { emptyOnboardingTarget, isFactoryRecord } from "./onboarding";
 import { businessRecords } from "./records";
 import type { VisitUnit } from "./visits";
 
@@ -21,7 +21,10 @@ const fields: Record<string, string> = {
   taskOccurrences: task + " scheduleId originalDate date status jobId careCycle completion closedReason",
   availability: "date kind from to reason note " + stamps,
 };
-const staged = new Set([...Object.keys(fields), "notes", "todos", "deskTombstones"]);
+function tombstone(kind: string, id: string) {
+  return (kind === "workTemplates" || kind === "checklists" ? "checklistTombstones/" : "deskTombstones/") +
+    encodeURIComponent((kind === "workTemplates" ? "template" : kind.slice(0, -1)) + "/" + id);
+}
 function block(reason: string): never {
   throw new SyncError("PRECONDITION", "BOOTSTRAP: " + reason);
 }
@@ -70,26 +73,41 @@ export function stageEmptyBootstrap(blank: Data, log: ReplicaLog) {
   if (!emptyOnboardingTarget(blank, null) || log.waiting.length ||
       log.operations.some(o => o.origin === log.installation))
     block("Cel nie jest nową pustą instalacją.");
+  const scoped = new Set<string>();
+  for (const op of log.operations) for (const change of op.changes) {
+    const { kind, id } = keyParts(change.key);
+    if ((kind === "notes" || kind === "todos") && [change.before, change.after].some(v =>
+      v !== null && ["clientId","gardenId","zoneId","jobId"].some(k => row(v)[k] !== null))) {
+      scoped.add(change.key);
+      scoped.add(tombstone(kind, id));
+    }
+  }
   const last = new Map<string, Operation>();
   const extra = new Map<string, Row>();
   const links = new Map<string, string>();
   const technical = new Set<string>();
   const categories: Data["expenseCategories"] = [], rules: Data["expenseRules"] = [];
-  const roots = new Set<string>();
+  const roots = new Map<string, Json>();
   let watermark = 0;
   const operations = log.operations.map(op => {
     const core = [];
     for (const change of op.changes) {
       const { key, before, after } = change;
       const { kind, id } = keyParts(key);
-      if (staged.has(kind)) {
+      if (Object.hasOwn(fields, kind) || scoped.has(key)) {
         const previous = last.get(key);
+        if (kind === "workTemplates" && previous && !op.resolution && before === null &&
+            op.changes.length === 1 && previous.changes.length === 1 && previous.changes[0].before === null &&
+            isFactoryRecord(key, after) && same(extra.get(key), after)) continue;
         if (op.resolution || previous && !covers(op.context, previous) ||
             !same(before, extra.get(key) ?? null))
           block("Rozbieżna historia " + key);
         last.set(key, op);
         if (after === null) {
           if (kind.endsWith("Tombstones")) block("Nie wolno wymazać historii usunięcia.");
+          if (["notes","todos","checklists","workTemplates"].includes(kind) &&
+              !op.changes.some(c => c.key === tombstone(kind, id) && c.after !== null))
+            block("Brak powiązanego dowodu usunięcia " + key);
           extra.delete(key);
         } else {
           const value = checkRow(kind, id, after);
@@ -104,9 +122,14 @@ export function stageEmptyBootstrap(blank: Data, log: ReplicaLog) {
           (kind === "expenseCategories" || kind === "expenseRules")) {
         // Rebuild roots as one dictionary, including renamed/archived presets.
         // Later edits, bank imports and expenses still use the ordinary adapters.
-        if (roots.has(key)) block("Niezależne źródła słownika " + key);
+        if (roots.has(key)) {
+          if (!isFactoryRecord(key, after) || !same(roots.get(key), after))
+            block("Niezależne źródła słownika " + key);
+          technical.add(op.id);
+          continue;
+        }
         validateFinanceValue(blank, key, after);
-        roots.add(key);
+        roots.set(key, after);
         if (kind === "expenseCategories") categories.push(after as unknown as Data["expenseCategories"][number]);
         else rules.push(after as unknown as Data["expenseRules"][number]);
         technical.add(op.id);

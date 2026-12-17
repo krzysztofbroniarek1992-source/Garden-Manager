@@ -914,3 +914,11 @@ i finansów odbiorca sprawdza cały graf v12, dowody poszczególnych rekordów
 i zgodność wszystkich skrótów z ofertą. Niezależny znacznik reportSequence
 nie przekazuje własności przestrzeni numerów. Kontrola CI i pełny scenariusz
 trzech replik pozostają do wykonania.
+
+### Punkt 6, pełny bootstrap C — źródło, pośrednik i trzecia baza
+
+Dodano syntetyczną firmę i asercje dla 21 rodzajów rekordów projekcji.
+Kontrola obejmuje także dwie identyczne historie fabrycznych wzorców
+po keep-independent, sprawdzenie obu zbiorów operacji i późniejszy lokalny
+reimport. Niezależne wpisy notatnika pozostają w zwykłym adapterze.
+Wynik tego checkpointu wymaga potwierdzenia w CI.

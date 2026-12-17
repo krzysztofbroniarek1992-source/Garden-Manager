@@ -3,6 +3,8 @@ import { IDBFactory, IDBObjectStore } from "fake-indexeddb";
 import { AtomicRepository } from "../data/atomic";
 import { createDemoData } from "../data/demo";
 import { STORAGE_KEY } from "../data/repository";
+import { onboardingData, onboardingRows, statementKey } from "../../tests/onboarding-fixture";
+import { reviewRows, rulesKey } from "../expenses/model";
 import { planningNavigationData } from "../../tests/planning-navigation-fixture";
 import { previewOnboarding } from "./onboarding";
 import type { AdmissionRequest } from "./onboarding-evidence";
@@ -271,7 +273,16 @@ describe("GM-011B 6C independent databases", () => {
     expect(data.gardens).toEqual(expect.arrayContaining([...aBefore.data.gardens, ...bBefore.data.gardens]));
     expect(data.jobs).toEqual(expect.arrayContaining([...aBefore.data.jobs, ...bBefore.data.jobs]));
     expect(await a.repo.read()).toEqual(aBefore);
-  });
+    const c = await replica(2);
+    const peer = await b.repo.captureSyncOnboarding(b.device);
+    const third = await c.repo.previewSyncAdmission(c.device, peer, b.device, c.id);
+    expect(third.application.blocked).toEqual([]);
+    await c.repo.commitSyncAdmission(c.device, peer, b.device, {
+      id: crypto.randomUUID(), token: third.token, targetInstallation: c.id, stateRevision: third.localRevision,
+      receiverRevision: third.receiverRevision, intent: "bootstrap-empty",
+    });
+    expect((await c.repo.captureSyncOnboarding(c.device)).records).toEqual(peer.records);
+  }, 30000);
 
   it("blocks same-ID roots with identical content and a tombstone against an independent live record", async () => {
     const [a, b] = await Promise.all([replica(0), replica(1)]);
@@ -342,4 +353,69 @@ describe("GM-011B complete empty-target graph", () => {
       expect(await b.repo.readSyncJournal()).toBeNull();
     }
   });
+});
+
+describe("GM-011B complete company onboarding", () => {
+  it("verifies the entire portable v12 graph, relay and normal local CSV duplicate handling", async () => {
+    const source = await onboardingData();
+    const [a,b,c] = await Promise.all([replica(0,source), replica(1), replica(2)]);
+    await a.repo.enableSyncJournal(a.id);
+    const before = (await a.repo.read()).data;
+    const unsealed = await a.repo.captureSyncOnboarding(a.device);
+    const unverified = await b.repo.previewSyncAdmission(b.device, unsealed, a.device, b.id);
+    expect(unverified.application.blocked.length).toBeGreaterThan(0);
+    expect(await a.repo.prepareSyncReports()).toEqual({created:1});
+    expect(await a.repo.prepareSyncReports()).toEqual({created:0});
+    const original = await a.repo.captureSyncOnboarding(a.device);
+    expect(new Set(original.records.map(r => r.key.split("/")[0]))).toEqual(new Set([
+      "clients","gardens","materialCatalog","visits","reports","settings","counters","expenses",
+      "expenseCategories","expenseRules","expenseImports","expenseProfiles","shoppingItems",
+      "notes","todos","deskTombstones","checklists","checklistTombstones","workTemplates",
+      "availability","taskSchedules","taskOccurrences",
+    ]));
+    for (const [from,to] of [[a,b],[b,c]]) {
+      const offer = await from.repo.captureSyncOnboarding(from.device);
+      const p = await to.repo.previewSyncAdmission(to.device,offer,from.device,to.id);
+      expect(p.application.blocked).toEqual([]);
+      const req: AdmissionRequest = {id:crypto.randomUUID(),token:p.token,targetInstallation:to.id,
+        stateRevision:p.localRevision,receiverRevision:p.receiverRevision,intent:"bootstrap-empty"};
+      const receipt = await to.repo.commitSyncAdmission(to.device,offer,from.device,req);
+      await to.repo.close();
+      to.repo = await to.open();
+      expect(await to.repo.commitSyncAdmission(to.device,offer,from.device,req)).toEqual(receipt);
+      const target = await to.repo.captureSyncOnboarding(to.device);
+      expect(target.records).toEqual(original.records);
+      expect(target.journal!.log.operations.slice(0,offer.journal!.log.operations.length)).toEqual(offer.journal!.log.operations);
+      const state = (await to.repo.read()).data;
+      const visit = state.jobs.find(j=>j.id==="job-1")!;
+      expect(visit).toEqual(before.jobs.find(j=>j.id==="job-1"));
+      expect(visit.seconds).toBe(3601);
+      expect(visit.settlement?.finalLaborCents).toBe(17501);
+      expect(state.payments).toEqual(before.payments);
+      expect(state.expenseImports).toEqual(before.expenseImports);
+      expect(state.expenses.reduce((n,e)=>n+e.amountCents,0)).toBe(19646);
+      expect(state.shoppingItems[0].expenseId).toBe("manual");
+      expect(state.timer).toBeNull();
+      expect(state.photos).toEqual([]);
+    }
+    expect(await a.repo.captureSyncOnboarding(a.device)).toEqual(original);
+    expect((await a.repo.read()).data).toEqual(before);
+    const d = (await c.repo.read()).data;
+    const rows = reviewRows(d,"bank",statementKey,onboardingRows);
+    expect(rows[0].state).toBe("duplicate");
+    await c.repo.command(s=>s.importExpenses({id:"repeated",profile:d.expenseProfiles[0],rulesKey:rulesKey(d),
+      statementKey,fileHash:"b".repeat(64),requestKey:"d".repeat(64),filename:"synthetic.csv",rows}));
+    expect((await c.repo.read()).data.expenses).toEqual(d.expenses);
+    const client=d.clients[0];
+    await c.repo.command(s=>s.saveClient({...client,notes:"Relay"},client));
+    for (const [from,to] of [[c,b],[b,a]]) {
+      const ops = (await from.repo.readSyncJournal())!.log.operations;
+      expect((await to.repo.receiveSyncOperations(ops)).rejected).toEqual([]);
+      const plan = await to.repo.planSyncOperations();
+      expect(plan.blocked).toBe(0);
+      await to.repo.applySyncPlan(plan.plan!.id);
+      expect((await to.repo.read()).data.clients.find(item=>item.id===client.id)?.notes).toBe("Relay");
+      expect((await to.repo.captureSyncOnboarding(to.device)).records).toEqual((await c.repo.captureSyncOnboarding(c.device)).records);
+    }
+  }, 30000);
 });
