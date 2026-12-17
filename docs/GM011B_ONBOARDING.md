@@ -149,3 +149,42 @@ z oryginalnych operacji. Nie można zastąpić samego rekordu, ani potwierdzić
 go jako applied w celu obejścia blokady. Ustawienia stawki mogą być
 odtworzone w pustym celu jako część weryfikowanej projekcji. Rozbieżne
 stawki istniejących baz nie są wybierane automatycznie.
+
+## Przegląd kompletności Data v12 przed rozszerzeniem
+
+Punkt odniesienia to 9264e6e3. „Brak” oznacza brak pełnej ścieżki do pustego
+celu w tamtej wersji. Źródłem operacji są businessRecords i bootstrapGroups.
+Klucz jest identyfikatorem rekordu, o ile tabela nie wskazuje innego klucza.
+ReportDocuments i dowody techniczne są operacjami spoza Data.
+
+| Data v12 | Projekcja | Adapter w 9264e6e3 i możliwość odtworzenia | Zależności i ograniczenia |
+| --- | --- | --- | --- |
+| clients | clients | basic, tak | Bez dopasowania po nazwie |
+| gardens, zones | gardens wraz ze strefami | basic, tak | Oryginalny klient |
+| materialCatalog | materialCatalog | basic, tak | Jednostki i ceny katalogowe |
+| jobs, materiały, czynności, visitDetails, timeHistory, settlement | visits | visits, częściowo | Ogród, materiały, strefy. Brak cyklu z taskOccurrences |
+| payments | visits.payments | visits, tak dla obsługiwanej wizyty | Oryginalne ID, kwoty i audyt tej wizyty |
+| jobs[].reports bez zasobów | reports i visits.reportIdentities | report-apply, częściowo | Wymagane oryginalne dowody prepareSyncReports, pełna rodzina, licznik |
+| jobs[].reports ze zdjęciami lub logo | Tylko nagłówek i dowód dostępności | source-only, brak lokalnego PDF | Zależność od plików do GM-011C |
+| reportSequence | counters/reportSequence | Tylko fabryczne zero lub grupa dokumentu | Brak osobnego starszego znacznika. Obca przestrzeń nie daje uprawnień |
+| settings.hourlyRate | settings/business | onboarding-factory, tak | Wyłącznie pusty cel lub zgodna wartość fabryczna |
+| expenseCategories, expenseRules | Odrębne rekordy | finance i bank, częściowo | Rozbieżne presety i wymaganie czynnej kategorii |
+| expenseProfiles | expenseProfiles | bank, tak | Profil nie potwierdza rachunku |
+| expenseImports, expenses CSV | Audyt z oryginalnymi wydatkami | bank, tak dla spójnej grupy | Profil, kategorie, kolejność importów, lokalne potwierdzenie relacji rachunków |
+| expenses ręczne | expenses | finance, tak | Kategorie, historia kwot i decyzji |
+| shoppingItems | shoppingItems | finance, tak | Wizyta i wydatek jeśli przypisane |
+| workTemplates | workTemplates | Tylko domyślne | Brak adaptera własnych szablonów i zmienionych wzorców |
+| checklists, checklistTombstones | Oddzielne, klucz usunięcia rodzaj/ID | Brak | Plan, wizyta, ogród, strefa, kopia nazwy i wersji wzorca. Bez zdjęć |
+| taskSchedules wraz z care | taskSchedules | Brak | Klient, ogród, wzorzec, cykle pielęgnacyjne |
+| taskOccurrences | taskOccurrences | Brak | Oryginalny termin, harmonogram, wizyta, historia wykonania |
+| availability | availability według daty | Brak | Historyczna blokada dnia nie anuluje zapisanej wizyty |
+| notes, todos, deskTombstones | Odrębne, usunięcia według rodzaju i ID | basic, częściowo | Brak wpisów powiązanych. Lokalne photoId i photoName wyzerowane |
+| timer | Wykluczony | Lokalny | U odbiorcy nie powstaje aktywny pomiar |
+| photos, photoRestoreId, pliki i miniatury | Wykluczone | Lokalne | GM-011C, bez tworzenia metadanych zastępczych |
+| Klucze, certyfikaty, zaufanie i prywatna rezerwacja numerów | Poza Data | Lokalne | Nowa instalacja pozostaje osobną tożsamością |
+
+W dzienniku aktywacji porządek kluczy nie gwarantuje obecności wszystkich
+rodziców przed dziećmi. Wizyta i wystąpienie mają wzajemne odwołania, a seria
+pielęgnacyjna wymaga kompletu cykli. Trzeba zweryfikować cały wynik na
+odłączonym stanie i w transakcji. Sam zgodny skrót oferty nie zastępuje
+walidacji domenowej ani oryginalnych operacji.

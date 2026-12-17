@@ -898,3 +898,10 @@ blokady, które nadal wymagają osobnego adaptera lub dowodu.
 Przegląd końcowy 6E wykrył rozbieżność między porównaniem bankowego ID
 między profilami a jego normalizacją w zwykłym imporcie. Obie ścieżki
 używają teraz tej samej funkcji. Regresja sprawdza duplikat z odstępami.
+
+### Punkt 6, pełny bootstrap A — inwentaryzacja
+
+Porównano Data, businessRecords, bootstrapGroups i adaptery w stanie 9264e6e3.
+Macierz w GM011B_ONBOARDING.md obejmuje również jednostki odrzucane i lokalne.
+Następne zadanie to zawężony do pustego celu adapter zależnych jednostek,
+z zachowaniem normalnych blokad podczas późniejszej synchronizacji.
