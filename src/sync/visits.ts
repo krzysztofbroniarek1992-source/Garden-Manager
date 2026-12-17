@@ -81,9 +81,14 @@ export function validateVisitValue(data:Data,key:string,value:Json) {
   }
   const zoneId=job.visitDetails?.zoneId;
   const zones=zoneId?[{id:zoneId,name:"Validation only",type:"other",area:null,length:null,plants:"",requirements:"",treatments:""}]:[];
+  if (job.taskOccurrenceId !== undefined && (typeof job.taskOccurrenceId !== "string" || !job.taskOccurrenceId.trim()))
+    throw new SyncError("INVALID","VISIT_SCHEDULE: Nieprawidłowy identyfikator wystąpienia.");
+  // A single isolated value cannot include its inverse occurrence. Only a
+  // complete onboarding cohort can validate and persist the actual link.
+  const { taskOccurrenceId: _occurrence, ...isolated } = job;
   const probe:Data={...data,clients:[{id:"validation-client",name:"Validation only",phone:"",email:"",notes:""}],
     gardens:[{id:job.gardenId,clientId:"validation-client",name:"Validation only",address:"",area:0,notes:"",zones}],
-    jobs:[job],payments:value.payments as unknown as Payment[],timer:null,photos:[],notes:[],todos:[],deskTombstones:[],
+    jobs:[isolated],payments:value.payments as unknown as Payment[],timer:null,photos:[],notes:[],todos:[],deskTombstones:[],
     checklists:[],workTemplates:[],checklistTombstones:[],taskSchedules:[],taskOccurrences:[],shoppingItems:[]};
   try {validateData(probe);validateTimeAudit(job);}
   catch(e) {throw new SyncError("INVALID","VISIT_INVALID: "+(e as Error).message);}

@@ -1,5 +1,6 @@
 import { csvAccountEvidence, csvAccountPolicy, isCsvAccountKey } from "./csv-account";
 import { admissionEvidence, isAdmissionKey, validateAdmissionReceipts } from "./onboarding-evidence";
+import { stageEmptyBootstrap } from "./onboarding-bootstrap";
 import { applyBootstrapRate, applyFactoryBootstrap } from "./onboarding-factory";
 import { applyGroupDecision, buildGroupChanges, hasGroupDecision, previewGroupScope, previewRecoveryScope, validateGroupEvidence, validateGroupRequest, verifyGroupDecision, type GroupDecisionRequest } from "./group-decision";
 import { groupBusinessWrites, groupDecisionKey, planResolutionGroup } from "./group-plan";
@@ -343,6 +344,15 @@ function simulate(c: ReceiverContext, admission?: AdmissionScope) {
   registerConflicts(c);
   c.receiver.reportConflicts=registerReportCollisions(c.journal.log,c.receiver.reportConflicts??[],c.receiver.identityAlerts??[]);
   c.receiver.reportAvailability=documentRegistry(c.journal.log,c.receiver.reportChecks??[]);
+  const staged = admission?.factory === "empty" ? stageEmptyBootstrap(c.data, c.journal.log) : null;
+  if (staged) {
+    if (applied(c).size || c.receiver.reportConflicts?.length ||
+        c.journal.log.operations.some(op => !admission!.operations.has(op.id)))
+      fail("BOOTSTRAP: Niespójna granica pustego celu lub kolizja dokumentów.");
+    // Only simulate against a detached adapter view. All operations, receipts
+    // and document evidence in the actual context retain their original bytes.
+    c = { ...c, data: staged.seed, journal: { ...c.journal, log: staged.log } };
+  }
   let data=c.data;
   const ids=applied(c), log=materialized(c,ids), actions:string[]=[];
   const resolved=new Map<string,string>();
@@ -364,6 +374,10 @@ function simulate(c: ReceiverContext, admission?: AdmissionScope) {
         }
         if (o.changes.some(change => isCsvAccountKey(change.key))) {
           csvAccountEvidence(c.journal.log, o);
+          log.operations.push(o); ids.add(id); actions.push(id);
+          row.stage = "planned"; row.reason = ""; progress = true; continue;
+        }
+        if (staged?.technical.has(o.id)) {
           log.operations.push(o); ids.add(id); actions.push(id);
           row.stage = "planned"; row.reason = ""; progress = true; continue;
         }
@@ -494,6 +508,13 @@ function simulate(c: ReceiverContext, admission?: AdmissionScope) {
         } else throw e;
       }
     }
+  }
+  if (staged) {
+    if (ids.size !== c.journal.log.operations.length) {
+      const problem = c.receiver.receipts.find(row => !ids.has(dotId(row.operation)));
+      fail("BOOTSTRAP: " + (problem?.reason || "Niepełny zakres operacji."));
+    }
+    data = staged.finish(data);
   }
   return {data,actions,resolved};
 }

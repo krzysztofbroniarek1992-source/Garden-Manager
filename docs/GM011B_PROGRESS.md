@@ -905,3 +905,12 @@ Porównano Data, businessRecords, bootstrapGroups i adaptery w stanie 9264e6e3.
 Macierz w GM011B_ONBOARDING.md obejmuje również jednostki odrzucane i lokalne.
 Następne zadanie to zawężony do pustego celu adapter zależnych jednostek,
 z zachowaniem normalnych blokad podczas późniejszej synchronizacji.
+
+### Punkt 6, pełny bootstrap B — cykle i zależności
+
+Odtwarzanie pustego celu ma osobny krok dla danych planowania i dokumentacji.
+Wersje, usunięcia i pola pochodzą z oryginalnych operacji. Po kontroli wizyt
+i finansów odbiorca sprawdza cały graf v12, dowody poszczególnych rekordów
+i zgodność wszystkich skrótów z ofertą. Niezależny znacznik reportSequence
+nie przekazuje własności przestrzeni numerów. Kontrola CI i pełny scenariusz
+trzech replik pozostają do wykonania.

@@ -3,6 +3,7 @@ import { IDBFactory, IDBObjectStore } from "fake-indexeddb";
 import { AtomicRepository } from "../data/atomic";
 import { createDemoData } from "../data/demo";
 import { STORAGE_KEY } from "../data/repository";
+import { planningNavigationData } from "../../tests/planning-navigation-fixture";
 import { previewOnboarding } from "./onboarding";
 import type { AdmissionRequest } from "./onboarding-evidence";
 
@@ -21,8 +22,8 @@ const blank = () => ({
 });
 const owner = (id: string) => ({ id, name: "Synthetic " + id, phone: "", email: "", notes: "" });
 
-async function replica(i: number) {
-  const values = new Map([[STORAGE_KEY, JSON.stringify({ version: 12, data: blank() })]]);
+async function replica(i: number, initial: import("../domain").Data = blank()) {
+  const values = new Map([[STORAGE_KEY, JSON.stringify({ version: 12, data: initial })]]);
   const storage = {
     getItem: (key: string) => values.get(key) ?? null,
     setItem: (key: string, value: string) => { values.set(key, value); },
@@ -291,6 +292,54 @@ describe("GM-011B 6C independent databases", () => {
       })).rejects.toThrow("bezpieczny plan");
       expect(await b.repo.read()).toEqual(original);
       expect(await b.repo.readSyncJournal()).toEqual(journal);
+    }
+  });
+});
+
+describe("GM-011B complete empty-target graph", () => {
+  it("replays the split activation roots with a linked occurrence, custom presets and original watermark", async () => {
+    const data = planningNavigationData();
+    data.expenseCategories[1].name = "Synthetic preset";
+    data.expenseRules[0].enabled = false;
+    data.workTemplates.push({ ...data.workTemplates[0], id: "synthetic-template", name: "Synthetic only" });
+    data.taskSchedules[0].checklistTemplateId = "synthetic-template";
+    data.reportSequence = 23;
+    const a = await replica(0, data), b = await replica(1);
+    await a.repo.enableSyncJournal(a.id);
+    const offer = await a.repo.captureSyncOnboarding(a.device);
+    const ops = offer.journal!.log.operations;
+    expect(ops.findIndex(o => o.changes[0].key.startsWith("taskOccurrences/")))
+      .toBeLessThan(ops.findIndex(o => o.changes[0].key.startsWith("taskSchedules/")));
+    const preview = await b.repo.previewSyncAdmission(b.device, offer, a.device, b.id);
+    expect(preview.application.blocked).toEqual([]);
+    await b.repo.commitSyncAdmission(b.device, offer, a.device, {
+      id: crypto.randomUUID(), token: preview.token, targetInstallation: b.id,
+      stateRevision: preview.localRevision, receiverRevision: preview.receiverRevision, intent: "bootstrap-empty",
+    });
+    expect((await b.repo.captureSyncOnboarding(b.device)).records).toEqual(offer.records);
+    expect((await b.repo.readSyncJournal())!.log.operations.slice(0, ops.length)).toEqual(ops);
+  });
+
+  it("refuses a missing inverse parent, a foreign field and a partial projection without opening the journal", async () => {
+    const a = await replica(0, planningNavigationData()), b = await replica(1);
+    await a.repo.enableSyncJournal(a.id);
+    const original = await a.repo.captureSyncOnboarding(a.device);
+    const before = await b.repo.read();
+    for (const defect of ["parent", "field", "projection"]) {
+      const offer = structuredClone(original);
+      const op = offer.journal!.log.operations.find(o => o.changes[0].key.startsWith("taskOccurrences/"))!;
+      const occurrence = op.changes[0].after as Record<string, string>;
+      if (defect === "parent") occurrence.scheduleId = "nonexistent";
+      if (defect === "field") occurrence.extra = "forbidden";
+      if (defect === "projection") offer.records.pop();
+      const p = await b.repo.previewSyncAdmission(b.device, offer, a.device, b.id);
+      expect(p.application.blocked.length).toBeGreaterThan(0);
+      await expect(b.repo.commitSyncAdmission(b.device, offer, a.device, {
+        id: crypto.randomUUID(), token: p.token, targetInstallation: b.id, stateRevision: p.localRevision,
+        receiverRevision: p.receiverRevision, intent: "bootstrap-empty",
+      })).rejects.toThrow("bezpieczny plan");
+      expect(await b.repo.read()).toEqual(before);
+      expect(await b.repo.readSyncJournal()).toBeNull();
     }
   });
 });

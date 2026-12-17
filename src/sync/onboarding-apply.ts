@@ -125,6 +125,7 @@ export async function prepareAdmission(snapshot: AdmissionSnapshot, peer: Onboar
       receiver: structuredClone(snapshot.receiver ?? initialReceiver(shadowJournal)),
     };
     try {
+      if (source?.log.waiting.length) refuse("Niepełna historia źródłowa. Brakuje poprzedników.");
       if (intent !== "bootstrap-empty") {
         const records = businessRecords(snapshot.data), combined = [...shadowJournal.log.operations, ...operations];
         for (const record of plan.records) {
