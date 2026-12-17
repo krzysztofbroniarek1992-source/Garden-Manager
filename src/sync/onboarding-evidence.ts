@@ -81,6 +81,12 @@ export function admissionEvidence(log: ReplicaLog, operation: Operation) {
   validateAdmissionEvidence(e);
   if (operation.resolution || operation.changes.length !== 1 || change.key !== admissionKey(operation.id) ||
       change.before !== null || e.id !== operation.id || operation.origin !== e.local.installation) invalid();
+  // A fresh target's first local write acknowledges its entire causal
+  // prefix. Each origin has contiguous dots. Together with the unique,
+  // covered UUIDs below this also rules out omissions and v2 -> v1 truncation.
+  // Existing targets can have unrelated local history outside the peer offer.
+  if (e.intent === "bootstrap-empty" && (operation.sequence !== 1 ||
+      Object.values(operation.context).reduce((total, count) => total + count, 0) !== e.sources.length)) invalid();
   const originals = new Map(log.operations.map(source => [source.id, source]));
   if (e.sources.some(id => {
     const source = originals.get(id);

@@ -976,3 +976,12 @@ dołączenie telefonu właściciela takiej bazy. Minimalny następny krok w punk
 6 to weryfikowalna projekcja nagłówka i ochrona wersjonowania bez transferu
 plików. Nie rozpoczęto dalszych etapów. Ograniczenia liczby operacji,
 niezależnych presetów i tożsamości rachunków opisuje macierz.
+
+### Punkt 6D — kompletność dowodu
+
+Przegląd ujawnił, że kontrola listy sprawdzała obecność wszystkich wymienionych
+UUID, lecz mogła nie wykryć pominięcia UUID. Na pustym celu pierwsza operacja
+lokalna musi poświadczyć cały zweryfikowany kontekst przyczynowy. Dodano
+kontrolę liczności wraz z testem skrócenia 4000 do 3999 źródeł i próbą
+podmiany wersji z 2001 na 2000. Dla baz istniejących zakres własnej historii
+może być szerszy niż oferta. Nie stosujemy do nich tej reguły.

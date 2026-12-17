@@ -3,7 +3,7 @@ import { IDBFactory, IDBObjectStore } from "fake-indexeddb";
 import { defaultAvailability } from "../availability/model";
 import { appendLocal, dotId, newLog } from "./causal";
 import { bootstrapGroups } from "./bootstrap";
-import { bootstrapOperationLimit, validateAdmissionEvidence } from "./onboarding-evidence";
+import { bootstrapOperationLimit, validateAdmissionEvidence, type AdmissionEvidence } from "./onboarding-evidence";
 import { syncLimits } from "./model";
 import { AtomicRepository } from "../data/atomic";
 import { createDemoData } from "../data/demo";
@@ -479,6 +479,14 @@ describe("GM-011B bounded admission batches", () => {
     expect((await b.repo.readSyncReceiver())!.commits).toHaveLength(1);
     if (count > syncLimits.waiting) {
       const c = await replica(2);
+      const truncated = structuredClone(relay);
+      const proof = truncated.journal!.log.operations.at(-1)!.changes[0].after as unknown as AdmissionEvidence;
+      proof.sources.pop();
+      proof.version = 1; // 2000 valid UUIDs, but the original context covers 2001.
+      expect(() => validateAdmissionEvidence(proof)).not.toThrow();
+      const refused = await c.repo.previewSyncAdmission(c.device, truncated, b.device, c.id);
+      expect(refused.application.blocked[0].reason).toContain("dowód onboardingu");
+      expect(await c.repo.readSyncJournal()).toBeNull();
       const plan = await c.repo.previewSyncAdmission(c.device, relay, b.device, c.id);
       expect(plan.application.blocked).toEqual([]);
       await c.repo.commitSyncAdmission(c.device, relay, b.device, { ...req, id: crypto.randomUUID(),

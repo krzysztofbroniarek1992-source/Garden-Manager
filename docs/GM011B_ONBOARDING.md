@@ -184,6 +184,10 @@ strumieniowy transfer sieciowy. Po błędzie trzeba ponowić całość. Zapis
 Data, journal, receiver, checkpointu i jednego dowodu wykonuje się w jednej
 transakcji. Poprawny prefiks nie jest potwierdzeniem części bazy.
 
+Przy bootstrap-empty dowód jest pierwszą operacją lokalną. Unikalne UUID
+muszą pokrywać dokładnie wszystkie operacje kontekstu przyczynowego.
+Krótsza lista jest odrzucana także przy zmianie wersji dowodu.
+
 Dowód v1 pozostaje ograniczony do 2000 źródeł. Dowód v2 dla 2001–4000
 źródeł wymaga bootstrap-empty i obsługującego go odbiorcy. Starsza aplikacja
 odmówi odczytu nowego dowodu. Data v12, techniczna wersja IndexedDB v2

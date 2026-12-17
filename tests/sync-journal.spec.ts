@@ -558,12 +558,19 @@ test("GM-011B real IndexedDB admits two full batches only as one complete histor
     const repeated = await restarted.commitSyncAdmission(local, offer, peer, request);
     const target = await restarted.captureSyncOnboarding(local);
     const commits = (await restarted.readSyncReceiver()).commits.length;
+    const evidence = "/src/sync/onboarding-evidence.ts";
+    const { admissionEvidence } = await import(evidence);
+    const shortened = structuredClone(target.journal.log.operations.at(-1));
+    shortened.changes[0].after.sources.pop(); // Still within the v2 size interval.
+    let rejected = false;
+    try { admissionEvidence(target.journal.log, shortened); }
+    catch (error) { rejected = String(error).includes("dowód onboardingu"); }
     await restarted.close();
     await a.close();
-    return { untouched, commits, version: receipt.evidence.version, applied: receipt.applied.length,
+    return { untouched, commits, rejected, version: receipt.evidence.version, applied: receipt.applied.length,
       original: same(target.journal.log.operations.slice(0, -1), offer.journal.log.operations),
       replay: same(receipt, repeated), complete: same(target.records, offer.records) };
   });
-  expect(result).toEqual({ untouched: true, commits: 1, version: 2, applied: 4000,
+  expect(result).toEqual({ untouched: true, commits: 1, rejected: true, version: 2, applied: 4000,
     original: true, replay: true, complete: true });
 });
