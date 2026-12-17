@@ -3,6 +3,9 @@ import type { JournalState } from "./journal";
 import type { OnboardingBinding } from "./onboarding";
 import { SyncError, syncLimits, type Operation, type ReplicaLog } from "./model";
 
+// Two bounded batches for a complete, ordered empty-target replay. Version 1
+// remains capped at one batch, including relayed proof validation.
+export const bootstrapOperationLimit = 2 * syncLimits.waiting;
 export type AdmissionIntent = "bootstrap-empty" | "join-shared" | "keep-independent";
 export interface AdmissionRequest {
   id: string;
@@ -13,7 +16,7 @@ export interface AdmissionRequest {
   intent: AdmissionIntent;
 }
 export interface AdmissionEvidence extends AdmissionRequest {
-  version: 1;
+  version: 1 | 2;
   datasetId: string;
   peerDigest: string;
   local: OnboardingBinding;
@@ -60,10 +63,13 @@ export function validateAdmissionEvidence(value: unknown): asserts value is Admi
   newLog(datasetId);
   validateBinding(local);
   validateBinding(peer);
-  if (version !== 1 || typeof peerDigest !== "string" || !hash.test(peerDigest) || local.installation !== request.targetInstallation ||
+  if (typeof peerDigest !== "string" || !hash.test(peerDigest) || local.installation !== request.targetInstallation ||
       local.installation === peer.installation || local.device.id === peer.device.id ||
       local.device.fingerprint === peer.device.fingerprint ||
-      !Array.isArray(sources) || !sources.length || sources.length > syncLimits.waiting ||
+      !Array.isArray(sources) || !sources.length ||
+      (version === 1 ? sources.length > syncLimits.waiting :
+        version !== 2 || request.intent !== "bootstrap-empty" ||
+        sources.length <= syncLimits.waiting || sources.length > bootstrapOperationLimit) ||
       !same(sources, [...new Set(sources)].sort())) invalid();
   for (const id of sources) newLog(id);
 }

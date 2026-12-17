@@ -1,7 +1,7 @@
 import type { Data } from "../domain";
 import { validateData } from "../data/repository";
 import { keyParts } from "./basic";
-import { covers, recordView, same } from "./causal";
+import { covers, recordMutations, recordView, same } from "./causal";
 import { validateFinanceValue } from "./finance";
 import { SyncError, type Json, type Operation, type ReplicaLog } from "./model";
 import { emptyOnboardingTarget, isFactoryRecord } from "./onboarding";
@@ -192,7 +192,14 @@ export function stageEmptyBootstrap(blank: Data, log: ReplicaLog) {
       }
       // Never credit a default from the target for a missing source operation.
       const projection = businessRecords(result);
+      const writes = new Map<string, Json | undefined>();
+      for (const op of log.operations) for (const { key, after } of recordMutations(op))
+        writes.set(key, writes.has(key) ? undefined : after);
       for (const [key, value] of projection) {
+        // A sole write has exactly one possible frontier. All alternatives,
+        // branch continuations and repeated presets use the full causal view.
+        const sole = writes.get(key);
+        if (sole !== undefined && same(sole, value)) continue;
         const view = recordView(log, key);
         if (view.status !== "value" || !same(view.value, value))
           block("Brak jednoznacznego źródła dla " + key);

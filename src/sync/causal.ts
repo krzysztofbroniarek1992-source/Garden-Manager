@@ -230,11 +230,14 @@ function hasParallelGroupHistory(log: ReplicaLog, operation: Operation) {
   return front.length > 1 && same(proof.parallel, front.map(source => source.id));
 }
 
-function checkPreconditions(log: ReplicaLog, op: Operation) {
+function checkPreconditions(log: ReplicaLog, op: Operation, written?: ReadonlySet<string>) {
   validateCausalContext(op, (origin, sequence) => log.operations.find(p => p.origin === origin && p.sequence === sequence));
   validateTimeBranchLinks(log,op,same);
   let conflicts = 0;
   for (const c of op.changes) {
+    // An indexed prefix with no write for this key has the same missing
+    // value at every causal frontier. Repeated keys always use recordView.
+    if (written && !written.has(c.key) && c.before === null) continue;
     const before = recordView(log, c.key, op.context);
     if (op.resolution && before.status === "conflict") { conflicts++; continue; }
     if (before.status === "conflict") fail("CONFLICT", "Najpierw rozstrzygnij konflikt rekordu.");
@@ -253,7 +256,8 @@ function limits(log: ReplicaLog) {
 }
 /** Returns a copy; a rejection leaves the entire supplied log unchanged.
  * known means causally validated RECEIPT, never "business data applied". */
-export function receive(log: ReplicaLog, incoming: readonly unknown[]): ReplicaLog {
+export function receive(log: ReplicaLog, incoming: readonly unknown[],
+  orderedCheck?: (prefix: ReplicaLog, operation: Operation) => void): ReplicaLog {
   const next = structuredClone(log);
   const known = new Map([...next.operations, ...next.waiting].map(o => [dotId(o), o]));
   const ids = new Map([...known.values()].map(o => [o.id, dotId(o)]));
@@ -270,6 +274,25 @@ export function receive(log: ReplicaLog, incoming: readonly unknown[]): ReplicaL
       fail("ORIGIN", "Obca wiadomość nie może dopisać ani przewidzieć operacji własnej instalacji.");
     const copy = structuredClone(value); next.waiting.push(copy); known.set(id, copy); ids.set(copy.id, id);
   }
+  // A complete, already topologically ordered journal can be checked in
+  // one pass per batch. A gap is fatal here, never a partial import.
+  if (orderedCheck) {
+    if (log.waiting.length) fail("PRECONDITION", "Nierozstrzygnięte zależności przed onboardingiem.");
+    const written = new Set(next.operations.flatMap(op => recordMutations(op).map(change => change.key)));
+    const batch = next.waiting;
+    next.waiting = [];
+    for (const op of batch) {
+      if (!dominates(next.known, op.context) || (next.known[op.origin] ?? 0) !== op.sequence - 1)
+        fail("PRECONDITION", "Niekompletna lub nieuporządkowana historia onboardingu.");
+      orderedCheck(next, op);
+      checkPreconditions(next, op, written);
+      next.operations.push(op);
+      next.known[op.origin] = op.sequence;
+      for (const change of recordMutations(op)) written.add(change.key);
+    }
+    limits(next);
+    return next;
+  }
   let progress = true;
   while (progress) {
     progress = false;
@@ -283,6 +306,28 @@ export function receive(log: ReplicaLog, incoming: readonly unknown[]): ReplicaL
     }
   }
   limits(next); return next;
+}
+/** Build activation roots in a private log. No intermediate prefix is
+ * observable. Each key must be a fresh insert, including grouped CSV rows. */
+export function activationLog(installation: string, groups: Mutation[][]): ReplicaLog {
+  const log = newLog(installation);
+  if (groups.length > syncLimits.operations) fail("LIMIT", "Za dużo operacji aktywacji.");
+  const written = new Set<string>(), ids = new Set<string>();
+  for (const changes of groups) {
+    const op: Operation = { protocol: 1, id: crypto.randomUUID(), origin: installation,
+      sequence: log.nextSequence, context: { ...log.known }, resolution: false, changes: structuredClone(changes) };
+    validateOperation(op);
+    if (ids.has(op.id)) fail("EQUIVOCATION", "Powtórzona tożsamość operacji aktywacji.");
+    if (timeBranch(op, same) || changes.some(c => c.before !== null || written.has(c.key)))
+      fail("PRECONDITION", "Niespójne źródło aktywacji.");
+    checkPreconditions(log, op, written);
+    for (const change of changes) written.add(change.key);
+    ids.add(op.id);
+    log.operations.push(op);
+    log.known[installation] = log.nextSequence++;
+  }
+  limits(log);
+  return log;
 }
 export function appendLocal(log: ReplicaLog, changes: Mutation[], options: { resolution?: boolean; id?: string } = {}):
   { log: ReplicaLog; operation: Operation | null } {

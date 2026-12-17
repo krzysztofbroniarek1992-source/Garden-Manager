@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { IDBFactory, IDBObjectStore } from "fake-indexeddb";
+import { defaultAvailability } from "../availability/model";
+import { bootstrapGroups } from "./bootstrap";
+import { bootstrapOperationLimit, validateAdmissionEvidence } from "./onboarding-evidence";
+import { syncLimits } from "./model";
 import { AtomicRepository } from "../data/atomic";
 import { createDemoData } from "../data/demo";
 import { STORAGE_KEY } from "../data/repository";
@@ -417,5 +421,73 @@ describe("GM-011B complete company onboarding", () => {
       expect((await to.repo.read()).data.clients.find(item=>item.id===client.id)?.notes).toBe("Relay");
       expect((await to.repo.captureSyncOnboarding(to.device)).records).toEqual((await c.repo.captureSyncOnboarding(c.device)).records);
     }
+  }, 30000);
+});
+
+describe("GM-011B bounded admission batches", () => {
+  function history(count: number) {
+    const data = blank();
+    const days = count - bootstrapGroups(data).length;
+    return { ...data, availability: Array.from({ length: days }, (_, i) => ({
+      ...defaultAvailability(), kind: "unavailable" as const, revision: 1, updatedAt: i,
+      date: new Date(Date.UTC(2020, 0, i + 1)).toISOString().slice(0, 10),
+    })) };
+  }
+
+  it.each([1999, 2000, 2001])("applies exactly %i original operations, with no intermediate receipt", async count => {
+    const a = await replica(0, history(count)), b = await replica(1);
+    await a.repo.enableSyncJournal(a.id);
+    const offer = await a.repo.captureSyncOnboarding(a.device);
+    const operations = offer.journal!.log.operations;
+    expect(operations).toHaveLength(count);
+    const p = await b.repo.previewSyncAdmission(b.device, offer, a.device, b.id);
+    expect(p.application.blocked).toEqual([]);
+    expect(p.application.applied).toHaveLength(count);
+    const req: AdmissionRequest = { id: crypto.randomUUID(), token: p.token, targetInstallation: b.id,
+      stateRevision: p.localRevision, receiverRevision: p.receiverRevision, intent: "bootstrap-empty" };
+    if (count > syncLimits.waiting) {
+      const bad = structuredClone(offer);
+      const tail = bad.journal!.log.operations.at(-1)!;
+      // The final operation is in the second batch. The first 2000 may
+      // have been verified but must never become durable by themselves.
+      tail.changes[0].before = { unexpected: true };
+      const rejected = await b.repo.previewSyncAdmission(b.device, bad, a.device, b.id);
+      expect(rejected.application.blocked.length).toBeGreaterThan(0);
+      await expect(b.repo.commitSyncAdmission(b.device, bad, a.device,
+        { ...req, token: rejected.token })).rejects.toThrow("bezpieczny plan");
+      expect(await b.repo.readSyncJournal()).toBeNull();
+      expect(await b.repo.readSyncReceiver()).toBeNull();
+      expect((await b.repo.read()).data).toEqual(blank());
+    }
+    const receipt = await b.repo.commitSyncAdmission(b.device, offer, a.device, req);
+    expect(receipt.evidence.version).toBe(count > syncLimits.waiting ? 2 : 1);
+    expect(() => validateAdmissionEvidence({ ...receipt.evidence, version: receipt.evidence.version === 1 ? 2 : 1 })).toThrow();
+    expect(receipt.evidence.sources).toEqual(operations.map(o => o.id).sort());
+    await b.repo.close();
+    b.repo = await b.open();
+    expect(await b.repo.commitSyncAdmission(b.device, offer, a.device, req)).toEqual(receipt);
+    const relay = await b.repo.captureSyncOnboarding(b.device);
+    expect(relay.records).toEqual(offer.records);
+    expect(relay.journal!.log.operations.slice(0, -1)).toEqual(operations);
+    expect((await b.repo.readSyncReceiver())!.commits).toHaveLength(1);
+    if (count > syncLimits.waiting) {
+      const c = await replica(2);
+      const plan = await c.repo.previewSyncAdmission(c.device, relay, b.device, c.id);
+      expect(plan.application.blocked).toEqual([]);
+      await c.repo.commitSyncAdmission(c.device, relay, b.device, { ...req, id: crypto.randomUUID(),
+        token: plan.token, targetInstallation: c.id, stateRevision: plan.localRevision, receiverRevision: plan.receiverRevision });
+      expect((await c.repo.captureSyncOnboarding(c.device)).records).toEqual(offer.records);
+    }
+  }, 90000);
+
+  it("refuses an oversized complete history without opening a journal", async () => {
+    const a = await replica(0, history(bootstrapOperationLimit + 1)), b = await replica(1);
+    await a.repo.enableSyncJournal(a.id);
+    const offer = await a.repo.captureSyncOnboarding(a.device);
+    const p = await b.repo.previewSyncAdmission(b.device, offer, a.device, b.id);
+    expect(p.application.blocked[0].reason).toContain(String(bootstrapOperationLimit));
+    expect(p.application.applied).toEqual([]);
+    expect(await b.repo.readSyncJournal()).toBeNull();
+    expect(await b.repo.readSyncReceiver()).toBeNull();
   }, 30000);
 });

@@ -7,7 +7,7 @@ import {
   type OnboardingBinding, type OnboardingDevice, type OnboardingOffer, type OnboardingPlan, type OnboardingProvenance,
 } from "./onboarding";
 import {
-  admissionEvidence, admissionKey, isAdmissionKey, validateAdmissionRequest,
+  admissionEvidence, admissionKey, bootstrapOperationLimit, isAdmissionKey, validateAdmissionRequest,
   type AdmissionEvidence, type AdmissionIntent, type AdmissionReceipt, type AdmissionRequest,
 } from "./onboarding-evidence";
 import { sha256 } from "./packets";
@@ -63,10 +63,17 @@ export function replayAdmission(receiver: ReceiverState | null, request: Admissi
 }
 
 function execute(c: ReceiverContext, operations: Operation[], checks: ReportCheck[], intent: AdmissionIntent) {
-  if (operations.length > syncLimits.waiting) throw new SyncError("LIMIT", "Historia przekracza limit jednej sesji onboardingu.");
+  const bootstrap = intent === "bootstrap-empty";
+  const limit = bootstrap ? bootstrapOperationLimit : syncLimits.waiting;
+  if (operations.length > limit)
+    throw new SyncError("LIMIT", "Historia przekracza limit " + limit + " operacji. Nie zapisano żadnej części bazy.");
   const approved = new Set(operations.map(op => op.id));
-  const receiving = receiveDurably(c, operations);
-  if (receiving.rejected.length) refuse("Co najmniej jedna oryginalna operacja została odrzucona.");
+  // Only process a topologically validated offer this way. Do not apply,
+  // acknowledge or persist a prefix, even if an entire batch is valid.
+  for (let i = 0; i < operations.length; i += syncLimits.waiting) {
+    const receiving = receiveDurably(c, operations.slice(i, i + syncLimits.waiting), bootstrap);
+    if (receiving.rejected.length) refuse("Co najmniej jedna oryginalna operacja została odrzucona.");
+  }
   c.receiver.reportChecks = checks;
   c.receiver.reportAvailability = documentRegistry(c.journal.log, checks);
   const scope: AdmissionScope = { operations: approved,
@@ -178,7 +185,7 @@ export function commitAdmission(c: ReceiverContext, prepared: PreparedAdmission,
   const sourceIds = new Set(prepared.operations.map(op => op.id));
   if (datasetId !== request.id) sourceIds.add(datasetId);
   const evidence: AdmissionEvidence = {
-    ...request, version: 1, datasetId, peerDigest: prepared.peerDigest,
+    ...request, version: sourceIds.size > syncLimits.waiting ? 2 : 1, datasetId, peerDigest: prepared.peerDigest,
     local: { device: local, installation: request.targetInstallation },
     peer: { device: authenticatedPeer, installation: prepared.peer.journal!.log.installation },
     sources: [...sourceIds].sort(),

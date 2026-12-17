@@ -160,10 +160,29 @@ function rejectAttempt(r: ReceiverState, value: unknown, code: string) {
   r.rejections = r.rejections.slice(-128);
   return id;
 }
+function verifyEvidence(data: Data, log: ReplicaLog, o: Operation) {
+  if (hasGroupDecision(o)) {
+    try { verifyGroupDecision(data, log, o); }
+    catch (error) { if (!(error instanceof ApplyBlocked)) throw error; }
+  }
+  if(hasFinancialDecision(o)) {
+    const e=verifyFinancialEvidence(log,o);
+    try {
+      if(!same(reconstructFinancialResult(data,e,log),e.result))
+        throw new SyncError("INVALID","Wynik finansowy nie wynika z intencji źródła.");
+    } catch(error) {
+      if(!(error instanceof ApplyBlocked))throw error;
+      // Valid proof with an unsupported business scope stays known/blocked,
+      // never treated as a permission to write its claimed result.
+    }
+  }
+  if (o.changes.some(change => isAdmissionKey(change.key))) admissionEvidence(log, o);
+  if (o.changes.some(change => isCsvAccountKey(change.key))) csvAccountEvidence(log, o);
+}
 /** Receipt and causal verification only. Canonical business Data is untouched.
  * Raw gaps live in the inbox so one invalid delayed predecessor cannot poison
  * all other valid receipts when its missing parent finally arrives. */
-export function receiveDurably(c: ReceiverContext, incoming: readonly unknown[]) {
+export function receiveDurably(c: ReceiverContext, incoming: readonly unknown[], orderedBootstrap = false) {
   requireActive(c); validateReceiver(c.receiver,c.journal);
   if (!Array.isArray(incoming) || incoming.length > syncLimits.waiting)
     throw new SyncError("LIMIT","Za dużo operacji w jednej paczce odbioru.");
@@ -210,7 +229,15 @@ export function receiveDurably(c: ReceiverContext, incoming: readonly unknown[])
       rejected.push(rejectAttempt(c.receiver,input,e.code));
     }
   }
-  let progress = true;
+  if (orderedBootstrap) {
+    if (rejected.length || duplicates.length || c.receiver.receipts.some(row => row.stage === "waiting-dependencies"))
+      fail("Niespójna porcja historii onboardingu.");
+    const batch = received.map(key => dots.get(key)!);
+    c.journal.log = receive(c.journal.log, batch.map(row => row.operation),
+      (prefix, op) => verifyEvidence(c.data, prefix, op));
+    for (const row of batch) row.stage = "verified";
+  }
+  let progress = !orderedBootstrap;
   while (progress) {
     progress = false;
     for (const row of c.receiver.receipts) {
@@ -220,23 +247,7 @@ export function receiveDurably(c: ReceiverContext, incoming: readonly unknown[])
         row.stage="waiting-dependencies"; row.reason="Brak poprzedników przyczynowych."; continue;
       }
       try {
-        if (hasGroupDecision(o)) {
-          try { verifyGroupDecision(c.data, c.journal.log, o); }
-          catch (error) { if (!(error instanceof ApplyBlocked)) throw error; }
-        }
-        if(hasFinancialDecision(o)) {
-          const e=verifyFinancialEvidence(c.journal.log,o);
-          try {
-            if(!same(reconstructFinancialResult(c.data,e,c.journal.log),e.result))
-              throw new SyncError("INVALID","Wynik finansowy nie wynika z intencji źródła.");
-          } catch(error) {
-            if(!(error instanceof ApplyBlocked))throw error;
-            // Valid proof with an unsupported business scope stays known/blocked,
-            // never treated as a permission to write its claimed result.
-          }
-        }
-        if (o.changes.some(change => isAdmissionKey(change.key))) admissionEvidence(c.journal.log, o);
-        if (o.changes.some(change => isCsvAccountKey(change.key))) csvAccountEvidence(c.journal.log, o);
+        verifyEvidence(c.data, c.journal.log, o);
         c.journal.log=receive(c.journal.log,[o]); row.stage="verified"; row.reason="";
       } catch(e) {
         if (!(e instanceof SyncError)) throw e;
@@ -255,7 +266,13 @@ const signature = (log: ReplicaLog, key: string) => canonical(recordView(log,key
 function registerConflicts(c: ReceiverContext) {
   const keys = new Set(c.receiver.receipts.flatMap(r=>recordMutations(r.operation).map(x=>x.key)));
   const local = businessRecords(c.data);
+  const seen = new Set<string>(), repeated = new Set<string>();
+  for (const op of c.journal.log.operations) for (const { key } of recordMutations(op)) {
+    if (seen.has(key)) repeated.add(key);
+    seen.add(key);
+  }
   for (const key of keys) {
+    if (!repeated.has(key)) continue;
     const view=recordView(c.journal.log,key);
     if (keyParts(key).kind==="reportNamespaces"||view.status!=="conflict") continue;
     const token=signature(c.journal.log,key), open=c.receiver.conflicts.find(v=>v.key===key && v.status==="open");
@@ -356,17 +373,19 @@ function simulate(c: ReceiverContext, admission?: AdmissionScope) {
   let data=c.data;
   const ids=applied(c), log=materialized(c,ids), actions:string[]=[];
   const resolved=new Map<string,string>();
+  const receipts = new Map(c.receiver.receipts.map(row => [dotId(row.operation), row]));
+  const sources = new Map(c.journal.log.operations.map(op => [op.id, op]));
   let progress=true;
   while(progress) {
     progress=false;
     for (const o of c.journal.log.operations) {
-      const id=dotId(o), row=c.receiver.receipts.find(r=>dotId(r.operation)===id);
+      const id=dotId(o), row=receipts.get(id);
       if (!row || settled(row) || row.stage==="rejected" || ids.has(id) || admission && !admission.operations.has(o.id)) continue;
       try {
         if (o.changes.some(change => isAdmissionKey(change.key))) {
           const evidence = admissionEvidence(c.journal.log, o);
           if (evidence.sources.some(source => {
-            const original = c.journal.log.operations.find(operation => operation.id === source)!;
+            const original = sources.get(source)!;
             return !ids.has(dotId(original));
           })) throw new ApplyBlocked("dependency", "Dowód onboardingu oczekuje na zastosowanie źródeł.");
           log.operations.push(o); ids.add(id); actions.push(id);
@@ -541,8 +560,9 @@ export function commitReceived(c: ReceiverContext, planId:string, admission?: Ad
   const proposed=simulate(c, admission);
   if(!same(proposed.actions,p.operations)) fail("Wynik planu zmienił się. Nie zapisano danych.");
   c.data=proposed.data; c.revision++; c.journal.lastRevision=c.revision;
+  const receipts = new Map(c.receiver.receipts.map(row => [dotId(row.operation), row]));
   for (const id of proposed.actions) {
-    const row=c.receiver.receipts.find(r=>dotId(r.operation)===id)!;
+    const row = receipts.get(id)!;
     row.stage="applied"; row.reason=""; row.appliedRevision=c.revision;
     if(row.operation.resolution) closeConflicts(c,row.operation);
   }

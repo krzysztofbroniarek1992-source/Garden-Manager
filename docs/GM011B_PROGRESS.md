@@ -930,3 +930,15 @@ znajdują się aktywny pomiar, lokalny JPEG i przenośny raport. Po restarcie
 test wymusza błąd quota oraz abort transakcji, sprawdza rollback i porównuje
 ponowione trwałe potwierdzenie. Dopiero wtedy B przekazuje ofertę do C.
 Test jest wewnętrzny i nie uruchamia transportu biznesowego.
+
+### Punkt 6D — granica odbioru
+
+Na c831c799 potwierdzono pięć przebiegów PR, w tym 946 testów jednostkowych,
+263 sync, 429 Chromium, 63 trwałe testy i migrację. Zmiana w tests/ i docs/
+nie uruchamiała dodatkowego workflow push.
+
+Dla pustego celu wprowadzono przygotowanie dwóch uporządkowanych porcji
+po maksymalnie 2000 operacji w pamięci, z jednym planem i jednym zatwierdzeniem.
+Dowód v1 zachowuje limit 2000. Tylko dłuższa historia pustego celu wymaga
+dowodu v2. Testy graniczne obejmują 1999, 2000, 2001 i odmowę dla 4001 operacji.
+Pozostaje weryfikacja CI, przegląd presetów i końcowa macierz.

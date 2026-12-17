@@ -2,7 +2,7 @@ import { csvAccountPolicy } from "./csv-account";
 import { validateTimeBranchLinks } from "./time-branch-model";
 import { hasOwnedTimeBranch,ownedTimerMutation } from "./time-branches";
 import type { Data } from "../domain";
-import { appendLocal, canonical, newLog, validateOperation, validateVector, dominates, dotId, validateCausalContext, same } from "./causal";
+import { activationLog, appendLocal, canonical, newLog, validateOperation, validateVector, dominates, dotId, validateCausalContext, same } from "./causal";
 import { SyncError, syncLimits, type ReplicaLog, type Vector } from "./model";
 import { businessRecords, recordChanges } from "./records";
 import { bootstrapGroups } from "./bootstrap";
@@ -62,12 +62,8 @@ export function validateJournal(value: unknown): asserts value is JournalState {
 export function activateJournal(data: Data, revision: number, installation: string): JournalState {
   // Activation remains one transaction. Only CSV cyclic units need a group;
   // existing log operations/identities are never rewritten.
-  let log = newLog(installation);
-  const appliedLocal: string[] = [];
-  for (const group of bootstrapGroups(data)) {
-    const next = appendLocal(log, group); log = next.log;
-    appliedLocal.push(dotId(next.operation!));
-  }
+  const log = activationLog(installation, bootstrapGroups(data));
+  const appliedLocal = log.operations.map(dotId);
   return { version: 1, log, lastRevision: revision, mode: "active", appliedLocal, restoreCount: 0 };
 }
 export function captureJournal(journal: JournalState, before: Data, after: Data, beforeRevision: number, afterRevision: number, restored: boolean) {
