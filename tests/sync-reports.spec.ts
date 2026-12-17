@@ -375,3 +375,54 @@ test.describe("5c2b real durable document receiving (not native business LAN)",(
     expect(persisted.c.reportAvailability.find((v:any)=>v.reportId===saved.report.record.id).status).toBe("source-only");
   });
 });
+
+test("GM-011B onboarding refuses a source-only report without a partial database or fake PDF", async ({ page }) => {
+  await boot(page);
+  const result = await page.evaluate(async () => {
+    const x = (window as any).__reportRig, source = x.rigs.A;
+    const sp = "/src/photos/service.ts", ip = "/src/photos/images.ts", mp = "/src/reports/model.ts";
+    const ap = "/src/data/atomic.ts", dp = "/src/data/demo.ts";
+    const { PhotoService } = await import(sp), { BrowserPhotoProcessor } = await import(ip);
+    const { AtomicRepository } = await import(ap), { createDemoData } = await import(dp);
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 2;
+    const image = await new Promise<Blob>(resolve => canvas.toBlob(b => resolve(b!), "image/jpeg"));
+    const service = new PhotoService({ snapshot: () => x.data("A"), appendPhotos: async (items: any[]) => {
+      await source.repo.command((store: any) => store.appendPhotos(items));
+    } }, source.assets, new BrowserPhotoProcessor());
+    const [photo] = await service.add([{ id: "local-only", blob: image, name: "test.jpg" }], {
+      clientId: "client-1", gardenId: "garden-1", zoneId: null, jobId: "report-job-A",
+      category: "before", description: "Synthetic", capturedDate: null,
+    });
+    const options = (await import(mp)).defaultReportOptions();
+    await x.issue("A", { ...options, showPhotos: true, photoIds: [photo.id] });
+    await source.repo.prepareSyncReports();
+    const before = await x.data("A");
+    const blank = { ...createDemoData(), clients: [], gardens: [], jobs: [], payments: [] };
+    const storage = {
+      getItem: (key: string) => localStorage.getItem("assets-target:" + key),
+      setItem: (key: string, value: string) => localStorage.setItem("assets-target:" + key, value),
+    };
+    storage.setItem("garden-manager:v1", JSON.stringify({ version: 12, data: blank }));
+    const repo = new AtomicRepository(storage, indexedDB, "assets-target");
+    const initial = await repo.initialize();
+    const peer = { id: crypto.randomUUID(), fingerprint: "a".repeat(64) };
+    const local = { id: crypto.randomUUID(), fingerprint: "b".repeat(64) };
+    const offer = await source.repo.captureSyncOnboarding(peer);
+    const plan = await repo.previewSyncAdmission(local, offer, peer, x.origins[1]);
+    let refused = false;
+    try {
+      await repo.commitSyncAdmission(local, offer, peer, { id: crypto.randomUUID(), intent: plan.intent,
+        targetInstallation: x.origins[1], token: plan.token, stateRevision: plan.localRevision,
+        receiverRevision: plan.receiverRevision });
+    } catch (e) { refused = String(e).includes("bezpieczny plan"); }
+    const clean = JSON.stringify(initial) === JSON.stringify(await repo.read()) &&
+      (await repo.readSyncJournal()) === null && (await repo.readSyncReceiver()) === null;
+    await repo.close();
+    return { reason: plan.application.blocked[0]?.reason, refused, clean,
+      original: JSON.stringify(before) === JSON.stringify(await x.data("A")),
+      noBlob: !JSON.stringify(offer).includes(photo.assetId) };
+  });
+  expect(result.reason).toContain("REPORT_ASSETS_REQUIRED");
+  expect(result).toMatchObject({ refused: true, clean: true, original: true, noBlob: true });
+});

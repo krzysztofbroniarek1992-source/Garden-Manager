@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { IDBFactory, IDBObjectStore } from "fake-indexeddb";
 import { defaultAvailability } from "../availability/model";
+import { appendLocal, dotId, newLog } from "./causal";
 import { bootstrapGroups } from "./bootstrap";
 import { bootstrapOperationLimit, validateAdmissionEvidence } from "./onboarding-evidence";
 import { syncLimits } from "./model";
@@ -518,6 +519,44 @@ describe("GM-011B independent settings safeguards", () => {
       })).rejects.toThrow("bezpieczny plan");
       expect(await to.repo.captureSyncOnboarding(to.device)).toEqual(before);
       if (from === b) await b.repo.command(s => s.setRate(160));
+    }
+  });
+});
+
+describe("GM-011B incomplete and indivisible admissions", () => {
+  it("does not accept a missing predecessor or split a mixed planning and client write", async () => {
+    const [a, b] = await Promise.all([replica(0), replica(1)]);
+    await a.repo.enableSyncJournal(a.id);
+    await a.repo.command(s => s.saveClient(owner("present"), null));
+    const offer = await a.repo.captureSyncOnboarding(a.device);
+    const parent = appendLocal(newLog(installations[2]), [
+      { key: "clients/absent", before: null, after: owner("absent") },
+    ]);
+    const child = appendLocal(parent.log, [
+      { key: "clients/absent", before: owner("absent"), after: { ...owner("absent"), notes: "Later" } },
+    ]);
+    const gap = structuredClone(offer);
+    gap.journal!.log.waiting.push(child.operation!);
+    const mixed = structuredClone(offer);
+    const next = appendLocal(mixed.journal!.log, [
+      { key: "clients/other", before: null, after: owner("other") },
+      { key: "availability/2027-01-01", before: null, after: {
+        ...defaultAvailability(), kind: "unavailable", revision: 1, updatedAt: 1, date: "2027-01-01",
+      } },
+    ]);
+    mixed.journal!.log = next.log;
+    mixed.journal!.appliedLocal.push(dotId(next.operation!));
+    const initial = await b.repo.read();
+    for (const [source, reason] of [[gap, "Brakuje poprzedników"], [mixed, "mieszana operacja"]] as const) {
+      const plan = await b.repo.previewSyncAdmission(b.device, source, a.device, b.id);
+      expect(plan.application.blocked[0].reason).toContain(reason);
+      await expect(b.repo.commitSyncAdmission(b.device, source, a.device, {
+        id: crypto.randomUUID(), token: plan.token, targetInstallation: b.id,
+        stateRevision: plan.localRevision, receiverRevision: plan.receiverRevision, intent: "bootstrap-empty",
+      })).rejects.toThrow("bezpieczny plan");
+      expect(await b.repo.read()).toEqual(initial);
+      expect(await b.repo.readSyncJournal()).toBeNull();
+      expect(await b.repo.readSyncReceiver()).toBeNull();
     }
   });
 });

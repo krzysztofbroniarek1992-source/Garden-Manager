@@ -4,6 +4,13 @@ Baza: main **8cc997b3e5e2cee1c23923f8ca874d35e4b15669**, scalony GM-011A / PR #2
 Gałąź: codex/gm011b-business-sync. Nowy PR pozostaje Draft do spełnienia pełnych kryteriów odbioru.
 GM-011A, tożsamości LAN i magazyny kluczy są wykorzystywane ponownie, nie odtwarzane.
 
+## Bieżący zakres punktu 6
+
+[Obowiązująca macierz odbioru](GM011B_ONBOARDING.md#obowiązująca-macierz-odbioru-punktu-6)
+obejmuje wszystkie 22 rodzaje kluczy projekcji. Wcześniejsze wpisy poniżej są
+historią implementacji. Wyniki dla końcowego SHA i odnośniki do przebiegów
+są w opisie PR #29. PR pozostaje Draft.
+
 ## Stan faktyczny — punkt 0
 
 - Potwierdzono aktualny main i brak istniejącego otwartego PR GM-011B.
@@ -917,7 +924,7 @@ trzech replik pozostają do wykonania.
 
 ### Punkt 6, pełny bootstrap C — źródło, pośrednik i trzecia baza
 
-Dodano syntetyczną firmę i asercje dla 21 rodzajów rekordów projekcji.
+Dodano syntetyczną firmę i asercje dla 22 rodzajów rekordów projekcji.
 Kontrola obejmuje także dwie identyczne historie fabrycznych wzorców
 po keep-independent, sprawdzenie obu zbiorów operacji i późniejszy lokalny
 reimport. Niezależne wpisy notatnika pozostają w zwykłym adapterze.
@@ -952,3 +959,20 @@ nowych księgowań. Przykład A → B → C zawiera historię dwóch kategorii.
 Dla niezależnych historii stawki podgląd zgłasza RATE_REVIEW nawet po
 ręcznej zmianie na równą wartość. Test Chromium dodaje dwie pełne porcje
 i kontroluje pojedynczy trwały zapis po ponownym otwarciu bazy.
+
+### Punkt 6D — granice pełnego przyjęcia
+
+Na d9486a3a sprawdzono 268 testów synchronizacji oraz 951 jednostkowych,
+w tym powtórzenie importu po odtworzeniu i ochronę archiwalnej kategorii.
+Osobny Chromium przeszedł przypadek dwóch pełnych porcji. Końcowy zestaw
+dodaje brak poprzednika, odmowę rozdzielenia niewspieranej operacji i raport
+wymagający pliku. Zaktualizowana macierz odróżnia odmowy od działających
+ścieżek. Wcześniejsze określenie „21” pomijało w podsumowaniu jeden z 22
+rodzajów, które faktycznie są w asercji.
+
+Do niezależnej oceny pozostaje przypadek wydanego dokumentu z lokalnymi
+zasobami. Utrzymanie odmowy całej bazy chroni historię, lecz uniemożliwia
+dołączenie telefonu właściciela takiej bazy. Minimalny następny krok w punkcie
+6 to weryfikowalna projekcja nagłówka i ochrona wersjonowania bez transferu
+plików. Nie rozpoczęto dalszych etapów. Ograniczenia liczby operacji,
+niezależnych presetów i tożsamości rachunków opisuje macierz.

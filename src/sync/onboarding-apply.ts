@@ -76,6 +76,8 @@ function execute(c: ReceiverContext, operations: Operation[], checks: ReportChec
   }
   c.receiver.reportChecks = checks;
   c.receiver.reportAvailability = documentRegistry(c.journal.log, checks);
+  if (bootstrap && c.receiver.reportAvailability.some(report => report.status === "source-only"))
+    refuse("REPORT_ASSETS_REQUIRED: Raport ze zdjęciem lub logo wymaga lokalnych plików. Nie zapisano częściowej bazy.");
   const scope: AdmissionScope = { operations: approved,
     factory: intent === "bootstrap-empty" ? "empty" : intent === "keep-independent" ? "equal" : null };
   const proposal = planReceived(c, scope);

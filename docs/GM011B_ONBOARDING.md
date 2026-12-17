@@ -13,15 +13,14 @@ przenośnego archiwum, natywnego transportu i GUI.
   certyfikatu. Adapter przyjmie tę parę od uwierzytelniającego wywołującego.
   Żądanie peer nie potwierdza samodzielnie swojej deklarowanej tożsamości.
 - **Zbiór danych** oznacza zaakceptowaną historię onboardingową. Wspólne
-  operacje dowodzą wyłącznie określonej wspólnej historii. Trwałe dowody
-  zaakceptowania zbioru są częścią następnego checkpointu.
+  operacje dowodzą wyłącznie określonej wspólnej historii. Oryginalny dowód
+  przyjęcia wyznacza ID zbioru i jest przekazywany przez dziennik.
 - **Rekord** ma oryginalny klucz i operacje utworzenia. Dwa różne korzenie
   pod tym samym kluczem wymagają decyzji lub bezpiecznej odmowy.
-- **Rachunek bankowy** będzie przedmiotem jawnego powiązania profili z
-  zachowaniem ich oryginalnych identyfikatorów. **Transakcja CSV** będzie
-  weryfikowana oddzielnie. Podobieństwo opisu lub kwoty jest niewystarczające.
+- **Rachunek bankowy** wymaga jawnego powiązania profili z zachowaniem
+  ich oryginalnych identyfikatorów. **Transakcja CSV** podlega osobnej kontroli. Podobieństwo opisu lub kwoty jest niewystarczające.
 
-## Podgląd 6A
+## Klasyfikacja podglądu 6A
 
 | Przypadek | Klasyfikacja | Konsekwencja |
 | --- | --- | --- |
@@ -47,17 +46,6 @@ autorytatywnej operacji restoreSnapshot, również przed włączeniem dziennika.
 Nie ma wiarygodnego retroaktywnego wykrycia kopii przywróconych przez starszą
 aplikację, która jeszcze nie zapisywała markera.
 
-## Macierz postępu
-
-| Punkt | Stan | Dowód |
-| --- | --- | --- |
-| 6A. Podgląd i rozpoznawanie źródła | Sprawdzone w jednostkowych i Chromium | onboarding.test.ts, sync-journal.spec.ts, captureSyncOnboarding |
-| 6B. Wypełnienie pustej bazy i dołączenie wspólnej historii | Implementacja do kontroli CI | onboarding.test.ts i sync-journal.spec.ts. |
-| 6C. Niezależne bazy | Implementacja do kontroli CI | onboarding.test.ts, keep-independent. |
-| 6D. Rachunki CSV | Implementacja do kontroli CI | bank.test.ts i sync-journal.spec.ts. |
-| 6E. Odbiór techniczny | Weryfikacja CI | Trzy trwałe repliki, restart procesu Chromium i pełna regresja końcowego SHA. |
-
-
 ## Zatwierdzanie 6B
 
 Podgląd zatwierdzalny symuluje zwykły odbiór i apply na odłączonej kopii. Pusty
@@ -65,8 +53,8 @@ cel bez aktywowanego dziennika przyjmuje oryginalne operacje. Wcześniejsza
 aktywacja tworząca odrębne korzenie ustawień i innych rekordów pozostaje
 odrębnym przypadkiem uzgodnienia, bez kasowania dziennika. Fabryczne rekordy
 pustego celu mogą potwierdzić dokładnie odpowiadające im fabryczne operacje
-źródła. Nie są używane jako dowód wspólnej historii. Każda inna operacja
-przechodzi zwykły adapter i jego blokady. Pełny wynik replay pustego celu
+źródła. Nie są używane jako dowód wspólnej historii. Odbiorca sprawdza zamknięty graf planowania na roboczej kopii.
+Pozostałe jednostki przechodzą właściwe adaptery domenowe. Pełny wynik replay pustego celu
 musi mieć ten sam zestaw kluczy i SHA256 jednostek przenośnych co źródło.
 
 Ścieżka join-shared wymaga wspólnej historii. Ścieżka keep-independent
@@ -128,63 +116,114 @@ Dla odrębnych rachunków ID mogą się powtarzać, ale ten sam plik i wiersz
 pozostaje blokadą. Żaden przypadek nie przepisuje origin ani oryginalnego
 identyfikatora wydatku. Nie są przechowywane surowe numery rachunków.
 
+## Obowiązująca macierz odbioru punktu 6
 
-## Macierz odbioru 6E
+Ten wykaz zastępuje wcześniejszą inwentaryzację z 9264e6e3. Dotyczy wyłącznie
+wewnętrznego API, bez transmisji przez LAN. **Odtworzenie** oznacza, że
+zamknięta historia na pustym celu przechodzi przez jeden zapis po walidacji.
+**Odmowa** oznacza wymaganą ochronę danych. **Blokada** oznacza ograniczenie
+funkcjonalne, również wtedy, gdy test poprawnie wykrywa odmowę.
 
-| Kryterium | Zakres | Test lub docelowa blokada |
-| --- | --- | --- |
-| Pusty cel, źródło bez zmian, kolejna replika, zwykła edycja | Pełny replay zatwierdzalnych operacji. Lokalną stawkę źródła odtwarza ścieżka pustego celu bez przeliczenia wizyt. | onboarding.test.ts, real IndexedDB atomically bootstraps |
-| Wspólna historia i różne korzenie obok niej | Dokładne oryginalne operacje. Dla pozostałych rekordów nadal wymagane osobne potwierdzenie tożsamości albo zgodny fabryczny preset. | onboarding.test.ts |
-| Niezależni klienci i wizyty | Odrębne oryginalne klucze i identyczne presety. | onboarding.test.ts |
-| Identyczne migawki, usunięcie kontra niezależna wersja, sprzeczne zbiory | Trwałość źródeł i bezpieczna odmowa połączenia. | onboarding.test.ts |
-| Kopia biznesowa, restore-review i niezgodne urządzenie | Rozróżnienie bez odblokowania przywróconej historii. | onboarding.test.ts, real IndexedDB onboarding preview |
-| Rachunki i transakcje CSV | Jawna relacja profili, odrębna ochrona identyfikatorów transakcji, relay oryginalnego dowodu. | bank.test.ts i real IndexedDB CSV account evidence |
-| CAS, restart, quota, abort, utracony wynik | Checkpoint zachowany dokładnie, ponowienie zwraca oryginalny receipt. | onboarding.test.ts, sync-journal.spec.ts |
-| Czas, rozliczenia, wpłaty, raporty i zdjęcia | Chronione istniejącymi adapterami. Stan nieobsługiwanej projekcji wstrzymuje bootstrap w całości. | onboarding.test.ts, sync-reports.spec.ts, sync-resolutions.spec.ts, sync-time-branches.spec.ts |
+Test **Firma** to `src/sync/onboarding.test.ts`, przypadek „verifies the
+entire portable v12 graph”, z danymi z `tests/onboarding-fixture.ts`.
+**Chromium** oznacza „full v12 company” w `tests/sync-journal.spec.ts`.
+Oba porównują uporządkowane listy kluczy i SHA256 oraz oryginalne operacje
+A → B → C. Firma wymaga dokładnie 22 rodzajów rekordów, w tym osobno settings i counters. Pozostałe nazwy
+modułów wskazują pliki w `src/sync/`, o ile nie podano innego katalogu.
 
-Wciąż blokowane są starsze seedy zawierające nieobsługiwane jednostki.
-Dotyczy to między innymi podglądu bazy z niestandardowymi szablonami,
-harmonogramem lub audytem raportów, którego odbiorca nie może zastosować
-z oryginalnych operacji. Nie można zastąpić samego rekordu, ani potwierdzić
-go jako applied w celu obejścia blokady. Ustawienia stawki mogą być
-odtworzone w pustym celu jako część weryfikowanej projekcji. Rozbieżne
-stawki istniejących baz nie są wybierane automatycznie.
+| Kryterium | Status | Moduł | Test potwierdzający | Ograniczenie, uzasadnienie lub zależność |
+| --- | --- | --- | --- | --- |
+| Źródło i pusty cel | Wdrożone | onboarding, onboarding-apply, data/atomic | Firma, Chromium, 6A | Cel bez aktywnego dziennika, danych użytkownika, zdjęć i stopera. Baza demo ma dane. Aktywacja i przygotowanie dowodów na A poprzedzają pomiar niezmienności źródła. |
+| 1. clients | Odtworzenie i późniejsza edycja | basic, receiver | Firma, 6C | Żadnego dopasowania po nazwie. Zmiana notatki klienta wraca C → B → A. |
+| 2. gardens ze strefami | Odtworzenie | basic, receiver | Firma, receiver.test „atomically creates” | Udowodniony klient. Strefa należy do ogrodu. |
+| 3. materialCatalog | Odtworzenie | basic | Firma, receiver.test „supports catalog” | Identyfikatory przywołane w wizycie muszą być dostępne. |
+| 4. visits z jobs, płatnościami, materiałami, czynnościami, timeHistory, visitDetails, settlement | Odtworzenie | visits, finance, onboarding-bootstrap | Firma, Chromium, 6B | Ogród i klient, ewentualne wystąpienie i materiały. Sprawdzono 3601 s, 17 501 gr robocizny i 3201 gr wpłaty. Bez nowych pomiarów i przeliczeń. |
+| 5. reports bez lokalnych zasobów | Odtworzenie | report-documents, report-apply, report-registry | Firma, sync-reports.spec | Pełna rodzina, tożsamość w visits, źródłowy dowód z prepareSyncReports. Brak dowodu lub kolizja zatrzymują całe przyjęcie. |
+| 6. counters/reportSequence | Odtworzenie | onboarding-bootstrap, report-apply | „split activation roots”, Firma | Historyczny licznik zachowany. Brak prawa do używania cudzej przestrzeni numeracji. |
+| 7. settings/business | Odtworzenie | onboarding-factory | Firma, 6B | Domyślna stawka 189 na pustym celu. Nie oznacza uprawnienia do późniejszej zdalnej zmiany. |
+| 8. expenseCategories | Odtworzenie | onboarding-bootstrap, finance | „split activation roots”, Firma | Słownik zawiera również archiwalne kategorie. Historia kosztu nie przywraca aktywności kategorii. |
+| 9. expenseRules | Odtworzenie | onboarding-bootstrap, bank | Firma, bank.test „sequential mapping” | Spójny słownik, reguły nie klasyfikują ponownie dawnych operacji. |
+| 10. expenseProfiles | Odtworzenie | bank, csv-account | Firma, bank.test | Identyfikator profilu nie jest potwierdzeniem rachunku. |
+| 11. expenseImports | Odtworzenie | bootstrap, bank | Firma, bank.test „preactivation CSV” | Wraz z wydatkami CSV, po wymaganych profilach i wcześniejszych importach. Cykle między importami i niespójny audyt blokują zapis. |
+| 12. expenses | Odtworzenie | finance, bank, bank-identity | Firma, bank.test | Koszty ręczne i CSV łącznie 19 646 gr. Historia ręcznego kosztu w zarchiwizowanej kategorii wymaga pojedynczego korzenia i wcześniejszego korzenia kategorii tego samego źródła. Zwykła edycja nie otrzymuje wyjątku. |
+| 13. shoppingItems | Odtworzenie | finance, bootstrap | Firma, finance.test | Oryginalna wizyta i powiązany wydatek muszą istnieć. |
+| 14. notes | Odtworzenie | basic, onboarding-bootstrap | Firma | Odwołania do wizyty i strefy sprawdzane na gotowym grafie. Pola zdjęcia wyzerowane w projekcji. |
+| 15. todos | Odtworzenie | basic, onboarding-bootstrap | Firma | Analogiczna kontrola powiązań zadania. |
+| 16. deskTombstones | Odtworzenie | basic, onboarding-bootstrap | Firma | Oryginalne identyfikatory rodzaju i usuniętego rekordu. |
+| 17. workTemplates | Odtworzenie | onboarding-bootstrap | Firma, „split activation roots” | Fabryczne i własne z rewizją. Niezależne modyfikacje wymagają osobnego dowodu. |
+| 18. checklists | Odtworzenie | onboarding-bootstrap | Firma | Plan ogrodu, kopia wzorca i lista wizyty. Bez lokalnych referencji fotografii. |
+| 19. checklistTombstones | Odtworzenie | onboarding-bootstrap | Firma | Dowody usunięcia nie mogą zostać wymazane w replay. |
+| 20. taskSchedules z care | Odtworzenie | onboarding-bootstrap | Firma, „split activation roots” | Oryginalne cykle i zależności. Bez generowania nowych terminów. |
+| 21. taskOccurrences | Odtworzenie | onboarding-bootstrap, visits | Firma, „missing inverse parent” | Oryginalna data, cykl, seria, ewentualna wizyta i zwrotne odwołanie. Wspólna kontrola niezależnie od kolejności kluczy. |
+| 22. availability | Odtworzenie | onboarding-bootstrap | Firma, „bounded admission batches” | Klucz dnia i rewizja, bez zmieniania zapisanych wizyt. |
+| Wspólna historia i późniejsza edycja | Wdrożone | onboarding, onboarding-apply, receiver | 6A, 6B, Firma | Tylko dokładnie znane operacje i korzenie. Bootstrap planowania, szablonów i powiązanych wpisów nie daje ich ogólnej późniejszej synchronizacji. |
+| Niezależni klienci, ogrody i wizyty | Wdrożone | onboarding-apply, onboarding-factory | 6C „admits distinct” | keep-independent, różne ID i identyczne fabryczne presety. Kolizja ID lub tombstone z odrębnymi korzeniami oznacza odmowę. |
+| Niezależne stawki i zmienione presety | Odmowa bez dowodu | onboarding-apply | „independent settings safeguards”, 6C | RATE_REVIEW dla stawki, IDENTITY_REVIEW dla pozostałych. Zbieżność treści nie rozstrzyga tożsamości. |
+| Rachunki, operacje i reimport | Wdrożone z odmową niejednoznacznych | csv-account, bank-identity, journal | Firma, bank.test „equal-amount”, „without an ID”, sync-journal.spec „CSV account evidence” | Zaufanie lokalne. Niezależna replika nie otrzymuje uprawnień przez sam dowód. |
+| Podgląd, CAS, restart, quota, abort, retry | Wdrożone | onboarding-apply, onboarding-evidence, data/atomic | 6B, Chromium, „exact onboarding checkpoint” | Odpowiedź dopiero po zatwierdzeniu. UUID nie może opisać nowego żądania. |
+| Niepełna historia lub niepodzielny zapis bez adaptera | Odmowa | onboarding-bootstrap, receiver | „incomplete and indivisible admissions”, „missing inverse parent” | Żadnej częściowej akceptacji. Nowy typ zapisu wymaga adaptera całej operacji. |
+| Timer, photos, photoRestoreId, JPEG, miniatury, zaufanie i prywatne klucze | Lokalne | records, onboarding, data/atomic | Chromium, 6A, sync-journal.spec „real photo blobs” | Brak przenoszenia aktywnego pomiaru, plików lub tożsamości urządzenia. Zdjęcia należą do GM-011C. |
+| Raport z wymaganym zdjęciem lub logo | Blokada całego planu | report-documents, report-apply, onboarding-apply | sync-reports.spec „onboarding refuses a source-only report” | Odmowa tworzenia fikcyjnego PDF jest docelowa. Niemożność przyjęcia reszty takiej bazy jest ograniczeniem punktu 6. |
+| Spójne porcje dla pustego celu | Wdrożone do 4000 | causal, journal, receiver, onboarding-evidence | „bounded admission batches”, sync-journal.spec „two full batches” | 1999, 2000, 2001, 4000, odmowa 4001. Odrębne ograniczenia pamięci, złożoności i pakietów opisano poniżej. |
+| Odtworzona kopia, reinstalacja, sprzeczna tożsamość | Odmowa | onboarding, data/atomic | 6A, sync-journal.spec „onboarding preview” | Brak wniosku o wspólnym przodku ze zgodności kopii. Restore-review wymaga kolejnego zatwierdzonego etapu. |
 
-## Przegląd kompletności Data v12 przed rozszerzeniem
+## Granice przygotowania i ponawiania
 
-Punkt odniesienia to 9264e6e3. „Brak” oznacza brak pełnej ścieżki do pustego
-celu w tamtej wersji. Źródłem operacji są businessRecords i bootstrapGroups.
-Klucz jest identyfikatorem rekordu, o ile tabela nie wskazuje innego klucza.
-ReportDocuments i dowody techniczne są operacjami spoza Data.
+Wiele dni dostępności, wizyt i korekt daje tysiące operacji nawet na jednej
+instalacji. Dla przykładu cztery osobne zapisy każdej z 500 wizyt dają 2000
+operacji jeszcze przed dodaniem ustawień, klientów i dowodów. Przy pierwszej
+aktywacji zastana wizyta z płatnościami jest jednym korzeniem. Liczba lat
+ani liczba wierszy CSV nie przekłada się więc wprost na rozmiar dziennika.
 
-| Data v12 | Projekcja | Adapter w 9264e6e3 i możliwość odtworzenia | Zależności i ograniczenia |
-| --- | --- | --- | --- |
-| clients | clients | basic, tak | Bez dopasowania po nazwie |
-| gardens, zones | gardens wraz ze strefami | basic, tak | Oryginalny klient |
-| materialCatalog | materialCatalog | basic, tak | Jednostki i ceny katalogowe |
-| jobs, materiały, czynności, visitDetails, timeHistory, settlement | visits | visits, częściowo | Ogród, materiały, strefy. Brak cyklu z taskOccurrences |
-| payments | visits.payments | visits, tak dla obsługiwanej wizyty | Oryginalne ID, kwoty i audyt tej wizyty |
-| jobs[].reports bez zasobów | reports i visits.reportIdentities | report-apply, częściowo | Wymagane oryginalne dowody prepareSyncReports, pełna rodzina, licznik |
-| jobs[].reports ze zdjęciami lub logo | Tylko nagłówek i dowód dostępności | source-only, brak lokalnego PDF | Zależność od plików do GM-011C |
-| reportSequence | counters/reportSequence | Tylko fabryczne zero lub grupa dokumentu | Brak osobnego starszego znacznika. Obca przestrzeń nie daje uprawnień |
-| settings.hourlyRate | settings/business | onboarding-factory, tak | Wyłącznie pusty cel lub zgodna wartość fabryczna |
-| expenseCategories, expenseRules | Odrębne rekordy | finance i bank, częściowo | Rozbieżne presety i wymaganie czynnej kategorii |
-| expenseProfiles | expenseProfiles | bank, tak | Profil nie potwierdza rachunku |
-| expenseImports, expenses CSV | Audyt z oryginalnymi wydatkami | bank, tak dla spójnej grupy | Profil, kategorie, kolejność importów, lokalne potwierdzenie relacji rachunków |
-| expenses ręczne | expenses | finance, tak | Kategorie, historia kwot i decyzji |
-| shoppingItems | shoppingItems | finance, tak | Wizyta i wydatek jeśli przypisane |
-| workTemplates | workTemplates | Tylko domyślne | Brak adaptera własnych szablonów i zmienionych wzorców |
-| checklists, checklistTombstones | Oddzielne, klucz usunięcia rodzaj/ID | Brak | Plan, wizyta, ogród, strefa, kopia nazwy i wersji wzorca. Bez zdjęć |
-| taskSchedules wraz z care | taskSchedules | Brak | Klient, ogród, wzorzec, cykle pielęgnacyjne |
-| taskOccurrences | taskOccurrences | Brak | Oryginalny termin, harmonogram, wizyta, historia wykonania |
-| availability | availability według daty | Brak | Historyczna blokada dnia nie anuluje zapisanej wizyty |
-| notes, todos, deskTombstones | Odrębne, usunięcia według rodzaju i ID | basic, częściowo | Brak wpisów powiązanych. Lokalne photoId i photoName wyzerowane |
-| timer | Wykluczony | Lokalny | U odbiorcy nie powstaje aktywny pomiar |
-| photos, photoRestoreId, pliki i miniatury | Wykluczone | Lokalne | GM-011C, bez tworzenia metadanych zastępczych |
-| Klucze, certyfikaty, zaufanie i prywatna rezerwacja numerów | Poza Data | Lokalne | Nowa instalacja pozostaje osobną tożsamością |
+Dla pustego celu odbiorca sprawdza uporządkowaną historię w co najwyżej dwóch
+porcjach po 2000 operacji. Każda porcja zachowuje kontrolę UUID, dot, wektorów,
+pochodzenia, danych wejściowych i poprzedniej wartości. Indeks rozróżnia
+pierwszy zapis od ponownej zmiany klucza, w tym projekcję localTimeBranches.
+Pełna oferta i jej odłączony stan roboczy pozostają w pamięci. To nie jest
+strumieniowy transfer sieciowy. Po błędzie trzeba ponowić całość. Zapis
+Data, journal, receiver, checkpointu i jednego dowodu wykonuje się w jednej
+transakcji. Poprawny prefiks nie jest potwierdzeniem części bazy.
 
-W dzienniku aktywacji porządek kluczy nie gwarantuje obecności wszystkich
-rodziców przed dziećmi. Wizyta i wystąpienie mają wzajemne odwołania, a seria
-pielęgnacyjna wymaga kompletu cykli. Trzeba zweryfikować cały wynik na
-odłączonym stanie i w transakcji. Sam zgodny skrót oferty nie zastępuje
-walidacji domenowej ani oryginalnych operacji.
+Dowód v1 pozostaje ograniczony do 2000 źródeł. Dowód v2 dla 2001–4000
+źródeł wymaga bootstrap-empty i obsługującego go odbiorcy. Starsza aplikacja
+odmówi odczytu nowego dowodu. Data v12, techniczna wersja IndexedDB v2
+i format JSON/ZIP nie ulegają zmianie. Tryby join-shared i keep-independent
+zachowują dotychczasową granicę 2000 operacji oferty. Na B dochodzi nowa
+operacja dowodu, więc A z dokładnie 4000 operacji mieści się na B, a pełna
+oferta B licząca 4001 operacji nie mieści się na C. Limit dotyczy całej
+historii źródłowej, łącznie z dowodami.
+
+Limit dwóch porcji ogranicza pracę przed pojedynczym zatwierdzeniem.
+Nadal obowiązują 8 MiB na operację, 64 MiB na rejestry, 20 000 operacji
+dziennika, 2000 luk, limit złożoności JSON i dostępna quota urządzenia.
+Również poniżej 4000 mogą wywołać odmowę. Test graniczny mierzy historię
+dni dostępności. Nie gwarantuje wydajności dla 4000 rozbudowanych wizyt
+z raportami na telefonie. Kodek pakietów nadal dopuszcza 2000 operacji
+i 10 MiB na pakiet. Nie podłączono go do transportu biznesowego.
+
+Większe historie wymagają etapowego przygotowania ze spisem operacji,
+skrótami porcji i wspólnym tokenem źródła. Trzeba zweryfikować komplet,
+zależności oraz końcową projekcję przed pojedynczą publikacją i zapewnić
+weryfikowalny dowód zbiorczy przy kolejnym przekazaniu. Pełne archiwum
+jest potrzebne przy wyjściu poza bezpieczne granice aktywnego dziennika
+lub konieczności odtworzenia dawnych dowodów. Nie wolno skracać dziennika
+przez usunięcie starych zdarzeń albo tombstones.
+
+## Kiedy potrzebny jest dodatkowy dowód
+
+Stawka domyślna nie zmienia zapisanej stawki wizyty ani wystawionego raportu.
+Jednak samo ustawienie tej samej kwoty na obu urządzeniach nie dowodzi
+wyboru jednej historii. Obecny dowód keep-independent nie wskazuje takiej
+decyzji. Przed odblokowaniem trzeba związać oba źródła i końcowe operacje,
+obie stawki i wybór operatora z CAS oraz zweryfikować pojedynczą operację
+rozstrzygającą również na C. Kategorie, reguły i szablony są powiązane
+z innymi rekordami. Nie wolno rozstrzygać ich tym samym skrótem.
+
+Osobne zdjęcie w galerii nie blokuje przyjęcia bazy. Wystawiony raport
+z lokalnym plikiem blokuje je przez REPORT_ASSETS_REQUIRED. W v12 nagłówki
+wizyty są budowane z kompletnych jobs[].reports. Aby przenieść pozostałe
+dane bez plików, trzeba uzgodnić reprezentację potwierdzonego nagłówka
+source-only poza Data, uwzględnić ją przy projekcji, edycjach i wersjonowaniu
+raportów oraz sprawdzić jej przekazanie do C. Do tego czasu nie oznaczamy
+częściowej wizyty jako zastosowanej. Nie należy usuwać oryginalnego raportu
+ani fotografii w celu dołączenia urządzenia.
