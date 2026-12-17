@@ -922,3 +922,11 @@ Kontrola obejmuje także dwie identyczne historie fabrycznych wzorców
 po keep-independent, sprawdzenie obu zbiorów operacji i późniejszy lokalny
 reimport. Niezależne wpisy notatnika pozostają w zwykłym adapterze.
 Wynik tego checkpointu wymaga potwierdzenia w CI.
+
+### Punkt 6C — trwałe profile Chromium
+
+Test procesu otwiera trzy oddzielne bazy stanu i magazyny zdjęć. W źródle
+znajdują się aktywny pomiar, lokalny JPEG i przenośny raport. Po restarcie
+test wymusza błąd quota oraz abort transakcji, sprawdza rollback i porównuje
+ponowione trwałe potwierdzenie. Dopiero wtedy B przekazuje ofertę do C.
+Test jest wewnętrzny i nie uruchamia transportu biznesowego.

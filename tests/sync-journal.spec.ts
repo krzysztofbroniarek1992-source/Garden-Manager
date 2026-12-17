@@ -393,3 +393,123 @@ test("GM-011B Chromium restart retains evidence and the exact onboarding checkpo
     await rm(profile, { recursive: true, force: true });
   }
 });
+
+test("GM-011B full v12 company through three independent Chromium databases and process restarts", async ({baseURL}) => {
+  test.setTimeout(90000);
+  const profile = await mkdtemp(join(tmpdir(), "gm-company-"));
+  let context = await chromium.launchPersistentContext(profile, {baseURL});
+  async function launch() {
+    const page = await context.newPage();
+    await open(page);
+    await page.evaluate(async () => {
+      const atomic = "/src/data/atomic.ts", assets = "/src/photos/assets.ts", demo = "/src/data/demo.ts";
+      const {AtomicRepository} = await import(atomic);
+      const {IndexedDbPhotoRepository} = await import(assets);
+      const {createDemoData} = await import(demo);
+      const nodes: any[] = [];
+      for (const i of [1,2,3]) {
+        const name = "company-" + i;
+        const port = {
+          getItem: (key:string) => localStorage.getItem(name + key),
+          setItem: (key:string,value:string) => localStorage.setItem(name + key,value),
+        };
+        if (port.getItem("garden-manager:v1") === null) {
+          const fixture = "/tests/onboarding-fixture.ts";
+          const data = i === 1 ? await (await import(fixture)).onboardingData() :
+            { ...createDemoData(), clients:[], gardens:[], jobs:[], payments:[] };
+          port.setItem("garden-manager:v1",JSON.stringify({version:12,data}));
+        }
+        const repo = new AtomicRepository(port,indexedDB,name);
+        await repo.initialize();
+        nodes.push({repo, assets:new IndexedDbPhotoRepository(undefined,name+"-assets"),
+          id: "11111111-1111-4111-8111-11111111111"+i,
+          device: {id:"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa"+i, fingerprint:String(i).repeat(64)}});
+      }
+      (window as any).__company = nodes;
+    });
+    return page;
+  }
+  try {
+    let page = await launch();
+    const first = await page.evaluate(async () => {
+      const [a,b] = (window as any).__company;
+      const sp="/src/photos/service.ts", ip="/src/photos/images.ts";
+      const {PhotoService}=await import(sp), {BrowserPhotoProcessor}=await import(ip);
+      const canvas=document.createElement("canvas"); canvas.width=2; canvas.height=2;
+      const blob=await new Promise<Blob>(ok=>canvas.toBlob(b=>ok(b!),"image/jpeg"));
+      const service=new PhotoService({snapshot:async()=>(await a.repo.read()).data,
+        appendPhotos:async (p:any[])=>a.repo.command((s:any)=>s.appendPhotos(p))},a.assets,new BrowserPhotoProcessor());
+      const [photo]=await service.add([{id:"company-pixel",blob,name:"synthetic.jpg"}],
+        {clientId:"client-1",gardenId:"garden-1",zoneId:null,jobId:"job-1",category:"before",description:"Synthetic",capturedDate:null});
+      await a.repo.command((s:any)=>s.startTimer("job-2"));
+      await a.repo.enableSyncJournal(a.id);
+      await a.repo.prepareSyncReports();
+      const offer=await a.repo.captureSyncOnboarding(a.device);
+      const plan=await b.repo.previewSyncAdmission(b.device,offer,a.device,b.id);
+      if(plan.application.blocked.length) throw Error(JSON.stringify(plan.application.blocked));
+      return {offer,photo,before:await a.repo.read(),request:{id:crypto.randomUUID(),token:plan.token,
+        targetInstallation:b.id,stateRevision:plan.localRevision,receiverRevision:plan.receiverRevision,intent:"bootstrap-empty"}};
+    });
+    expect(first.before.data.timer.jobId).toBe("job-2");
+    expect(JSON.stringify(first.offer)).not.toContain(first.photo.assetId);
+    await context.close();
+    context = await chromium.launchPersistentContext(profile,{baseURL});
+    page = await launch();
+    const middle = await page.evaluate(async ({offer,request})=>{
+      const [a,b] = (window as any).__company;
+      const initial=await b.repo.read();
+      const commit=()=>b.repo.commitSyncAdmission(b.device,offer,a.device,request);
+      const failures:string[]=[];
+      for (const mode of ["quota","abort"]) {
+        const put=IDBObjectStore.prototype.put;
+        let injected=false;
+        IDBObjectStore.prototype.put=function(value:any,key?:IDBValidKey) {
+          if (key==="receiver-v1" && this.transaction.db.name==="company-2") {
+            injected=true;
+            if(mode==="quota") throw new DOMException("Synthetic quota","QuotaExceededError");
+            this.transaction.abort();
+          }
+          return put.call(this,value,key);
+        };
+        try { await commit(); }
+        catch { if(injected) failures.push(mode); }
+        finally { IDBObjectStore.prototype.put=put; }
+        if(JSON.stringify(initial)!==JSON.stringify(await b.repo.read()) || await b.repo.readSyncJournal() || await b.repo.readSyncReceiver())
+          throw Error("Partial write on "+mode);
+      }
+      return {failures,receipt:await commit()};
+    }, first);
+    expect(middle.failures).toEqual(["quota","abort"]);
+    await context.close();
+    context = await chromium.launchPersistentContext(profile,{baseURL});
+    page = await launch();
+    const last = await page.evaluate(async ({offer,request,photo})=>{
+      const [a,b,c]=(window as any).__company;
+      const receipt=await b.repo.commitSyncAdmission(b.device,offer,a.device,request);
+      const relay=await b.repo.captureSyncOnboarding(b.device);
+      const plan=await c.repo.previewSyncAdmission(c.device,relay,b.device,c.id);
+      if(plan.application.blocked.length) throw Error(JSON.stringify(plan.application.blocked));
+      await c.repo.commitSyncAdmission(c.device,relay,b.device,{id:crypto.randomUUID(),token:plan.token,
+        targetInstallation:c.id,stateRevision:plan.localRevision,receiverRevision:plan.receiverRevision,intent:"bootstrap-empty"});
+      const third=await c.repo.captureSyncOnboarding(c.device), ip="/src/photos/images.ts";
+      const asset=await a.assets.get(photo.assetId);
+      const remote=[];
+      for(const node of [b,c]) {
+        const {data}=await node.repo.read();
+        remote.push([data.timer,data.photos.length,(await node.assets.list()).length]);
+      }
+      return {receipt,relay,third,source:await a.repo.read(),sha:await (await import(ip)).sha256(asset.image),remote};
+    }, first);
+    expect(last.receipt).toEqual(middle.receipt);
+    expect(last.source).toEqual(first.before);
+    expect(last.sha).toBe(first.photo.sha256);
+    expect(last.remote).toEqual([[null,0,0],[null,0,0]]);
+    expect(last.relay.records).toEqual(first.offer.records);
+    expect(last.third.records).toEqual(first.offer.records);
+    expect(last.third.journal.log.operations.slice(0,-1)).toEqual(last.relay.journal.log.operations);
+    expect(last.relay.journal.log.operations.slice(0,-1)).toEqual(first.offer.journal.log.operations);
+  } finally {
+    await context.close();
+    await rm(profile,{recursive:true,force:true});
+  }
+});
