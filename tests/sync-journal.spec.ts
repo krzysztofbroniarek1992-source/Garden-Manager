@@ -513,3 +513,57 @@ test("GM-011B full v12 company through three independent Chromium databases and 
     await rm(profile,{recursive:true,force:true});
   }
 });
+
+test("GM-011B real IndexedDB admits two full batches only as one complete history", async ({ page }) => {
+  test.setTimeout(120000);
+  await open(page);
+  const result = await page.evaluate(async () => {
+    const atomic = "/src/data/atomic.ts", demo = "/src/data/demo.ts", bootstrap = "/src/sync/bootstrap.ts";
+    const days = "/src/availability/model.ts", causal = "/src/sync/causal.ts";
+    const { AtomicRepository } = await import(atomic);
+    const { createDemoData } = await import(demo);
+    const { bootstrapGroups } = await import(bootstrap);
+    const { defaultAvailability } = await import(days);
+    const { same } = await import(causal);
+    const blank = { ...createDemoData(), clients: [], gardens: [], jobs: [], payments: [] };
+    const count = 4000 - bootstrapGroups(blank).length;
+    const source = { ...blank, availability: Array.from({ length: count }, (_, day) => ({
+      ...defaultAvailability(), kind: "unavailable", revision: 1, updatedAt: day,
+      date: new Date(Date.UTC(2020, 0, day + 1)).toISOString().slice(0, 10),
+    })) };
+    async function database(name: string, initial: unknown) {
+      const storage = {
+        getItem: (key: string) => localStorage.getItem(name + key),
+        setItem: (key: string, value: string) => localStorage.setItem(name + key, value),
+      };
+      if (!storage.getItem("garden-manager:v1")) storage.setItem("garden-manager:v1", JSON.stringify({ version: 12, data: initial }));
+      const repo = new AtomicRepository(storage, indexedDB, name);
+      await repo.initialize();
+      return repo;
+    }
+    const a = await database("long-a", source), b = await database("long-b", blank);
+    const peer = { id: crypto.randomUUID(), fingerprint: "a".repeat(64) };
+    const local = { id: crypto.randomUUID(), fingerprint: "b".repeat(64) };
+    await a.enableSyncJournal(crypto.randomUUID());
+    const offer = await a.captureSyncOnboarding(peer);
+    const installation = crypto.randomUUID();
+    const p = await b.previewSyncAdmission(local, offer, peer, installation);
+    if (p.application.blocked.length) throw Error(JSON.stringify(p.application.blocked));
+    const request = { id: crypto.randomUUID(), targetInstallation: installation, token: p.token,
+      stateRevision: p.localRevision, receiverRevision: p.receiverRevision, intent: p.intent };
+    const untouched = (await b.readSyncJournal()) === null && (await b.readSyncReceiver()) === null;
+    const receipt = await b.commitSyncAdmission(local, offer, peer, request);
+    await b.close();
+    const restarted = await database("long-b", blank);
+    const repeated = await restarted.commitSyncAdmission(local, offer, peer, request);
+    const target = await restarted.captureSyncOnboarding(local);
+    const commits = (await restarted.readSyncReceiver()).commits.length;
+    await restarted.close();
+    await a.close();
+    return { untouched, commits, version: receipt.evidence.version, applied: receipt.applied.length,
+      original: same(target.journal.log.operations.slice(0, -1), offer.journal.log.operations),
+      replay: same(receipt, repeated), complete: same(target.records, offer.records) };
+  });
+  expect(result).toEqual({ untouched: true, commits: 1, version: 2, applied: 4000,
+    original: true, replay: true, complete: true });
+});

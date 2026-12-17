@@ -399,6 +399,12 @@ describe("GM-011B complete company onboarding", () => {
       expect(state.expenseImports).toEqual(before.expenseImports);
       expect(state.expenses.reduce((n,e)=>n+e.amountCents,0)).toBe(19646);
       expect(state.shoppingItems[0].expenseId).toBe("manual");
+      const manual = state.expenses.find(item => item.id === "manual")!;
+      expect(manual).toEqual(before.expenses.find(item => item.id === "manual"));
+      expect(manual.history.map(item => item.categoryId)).toEqual(["soil", "supplies"]);
+      expect(state.expenseCategories.find(category => category.id === manual.categoryId)?.archived).toBe(true);
+      await expect(to.repo.command(store => store.saveExpense({ ...manual, id: "new-expense" }, null)))
+        .rejects.toThrow("aktywną kategorię");
       expect(state.timer).toBeNull();
       expect(state.photos).toEqual([]);
     }
@@ -490,4 +496,28 @@ describe("GM-011B bounded admission batches", () => {
     expect(await b.repo.readSyncJournal()).toBeNull();
     expect(await b.repo.readSyncReceiver()).toBeNull();
   }, 30000);
+});
+
+describe("GM-011B independent settings safeguards", () => {
+  it("keeps independent rate histories separate even after a manual edit to equal values", async () => {
+    const [a, b] = await Promise.all([replica(0), replica(1)]);
+    for (const [i, node] of [a, b].entries()) {
+      await node.repo.enableSyncJournal(node.id);
+      await node.repo.command(s => s.saveClient(owner("independent-" + i), null));
+      await node.repo.command(s => s.setRate(160 + i));
+    }
+    for (const [from, to] of [[a, b], [b, a], [a, b]]) {
+      const offer = await from.repo.captureSyncOnboarding(from.device);
+      const before = await to.repo.captureSyncOnboarding(to.device);
+      const plan = await to.repo.previewSyncAdmission(to.device, offer, from.device, to.id);
+      expect(plan.intent).toBe("keep-independent");
+      expect(plan.application.blocked[0].reason).toContain("RATE_REVIEW");
+      await expect(to.repo.commitSyncAdmission(to.device, offer, from.device, {
+        id: crypto.randomUUID(), token: plan.token, targetInstallation: to.id, stateRevision: plan.localRevision,
+        receiverRevision: plan.receiverRevision, intent: "keep-independent",
+      })).rejects.toThrow("bezpieczny plan");
+      expect(await to.repo.captureSyncOnboarding(to.device)).toEqual(before);
+      if (from === b) await b.repo.command(s => s.setRate(160));
+    }
+  });
 });

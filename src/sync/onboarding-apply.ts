@@ -141,6 +141,8 @@ export async function prepareAdmission(snapshot: AdmissionSnapshot, peer: Onboar
           const identicalFactoryPreset = record.equalContent && isFactoryRecord(record.key, current) &&
             combined.every(op => op.changes.every(change => change.key !== record.key ||
               !op.resolution && change.before === null && same(change.after, current)));
+          if (!identicalFactoryPreset && record.key === "settings/business")
+            refuse("RATE_REVIEW: Niezależne historie stawki wymagają odrębnego dowodu wyboru. Nie zmieniono stawki ani wizyt.");
           if (!identicalFactoryPreset)
             refuse("IDENTITY_REVIEW: Rekord " + record.key + " ma niezależne korzenie. Wynik wymaga osobnego dowodu.");
         }

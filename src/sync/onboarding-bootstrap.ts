@@ -88,6 +88,8 @@ export function stageEmptyBootstrap(blank: Data, log: ReplicaLog) {
   const technical = new Set<string>();
   const categories: Data["expenseCategories"] = [], rules: Data["expenseRules"] = [];
   const roots = new Map<string, Json>();
+  const archivedRoots = new Map<string, Operation>();
+  const historicalExpenses = new Set<string>();
   let watermark = 0;
   const operations = log.operations.map(op => {
     const core = [];
@@ -130,9 +132,20 @@ export function stageEmptyBootstrap(blank: Data, log: ReplicaLog) {
         }
         validateFinanceValue(blank, key, after);
         roots.set(key, after);
-        if (kind === "expenseCategories") categories.push(after as unknown as Data["expenseCategories"][number]);
-        else rules.push(after as unknown as Data["expenseRules"][number]);
+        if (kind === "expenseCategories") {
+          const category = after as unknown as Data["expenseCategories"][number];
+          if (category.archived) archivedRoots.set(id, op);
+          categories.push(category);
+        } else rules.push(after as unknown as Data["expenseRules"][number]);
         technical.add(op.id);
+      }
+      // A category archived before activation still owns its historical
+      // expenses. Never authorize a reassignment or a later archive edit.
+      if (kind === "expenses" && op.changes.length === 1 && !op.resolution && before === null && after) {
+        const expense = row(after);
+        const category = typeof expense.categoryId === "string" && archivedRoots.get(expense.categoryId);
+        if (expense.source === "manual" && category && category.origin === op.origin && covers(op.context, category))
+          historicalExpenses.add(op.id);
       }
       if (kind === "reportNamespaces" || kind === "counters") {
         // validateNamespaceOperation and collision detection precede this step.
@@ -171,7 +184,7 @@ export function stageEmptyBootstrap(blank: Data, log: ReplicaLog) {
   const seed = { ...blank, workTemplates: [], expenseCategories: categories, expenseRules: rules };
   validate(seed);
   return {
-    seed, log: { ...log, operations }, technical,
+    seed, log: { ...log, operations }, technical, historicalExpenses,
     finish(data: Data): Data {
       const result: Data = { ...structuredClone(data), reportSequence: watermark,
         jobs: data.jobs.map(job => links.has(job.id) ? { ...job, taskOccurrenceId: links.get(job.id)! } : job) };

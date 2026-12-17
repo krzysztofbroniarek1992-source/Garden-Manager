@@ -942,3 +942,13 @@ po maksymalnie 2000 operacji w pamięci, z jednym planem i jednym zatwierdzeniem
 Dowód v1 zachowuje limit 2000. Tylko dłuższa historia pustego celu wymaga
 dowodu v2. Testy graniczne obejmują 1999, 2000, 2001 i odmowę dla 4001 operacji.
 Pozostaje weryfikacja CI, przegląd presetów i końcowa macierz.
+
+### Punkt 6D — archiwalna kategoria i niezależne ustawienia
+
+Znaleziono blokadę prawidłowego kosztu ręcznego, którego kategorię
+zarchiwizowano przed aktywacją. Pusty cel może przyjąć taki korzeń wyłącznie
+z tym samym źródłem kategorii i kontekstem, bez nadawania uprawnień do
+nowych księgowań. Przykład A → B → C zawiera historię dwóch kategorii.
+Dla niezależnych historii stawki podgląd zgłasza RATE_REVIEW nawet po
+ręcznej zmianie na równą wartość. Test Chromium dodaje dwie pełne porcje
+i kontroluje pojedynczy trwały zapis po ponownym otwarciu bazy.

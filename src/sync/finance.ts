@@ -111,7 +111,7 @@ function version(before:Versioned|undefined,after:Versioned) {
   if(before && (after.createdAt!==before.createdAt || after.revision<=before.revision))
     throw new ApplyBlocked("domain","Zmiana utraciłaby tożsamość lub rewizję rekordu.");
 }
-export function applyFinance(data:Data,values:Map<string,Json>,o:Operation, accounts?: AccountPolicy):Data {
+export function applyFinance(data:Data,values:Map<string,Json>,o:Operation, accounts?: AccountPolicy, historicalExpenses?: ReadonlySet<string>):Data {
   financeEligibility(data,o);
   let next=structuredClone(data);
   const current=businessRecords(data);
@@ -136,8 +136,9 @@ export function applyFinance(data:Data,values:Map<string,Json>,o:Operation, acco
         value.history.length<=old.history.length || !same(value.history.slice(0,old.history.length),old.history)))
         throw new ApplyBlocked("domain","Zmiana utraciłaby pochodzenie lub historię korekt wydatku.");
       const last=value.history.at(-1);
+      const historicalRoot = old === null && o.changes.length === 1 && !o.resolution && historicalExpenses?.has(o.id);
       if(!last || last.amountCents!==value.amountCents || last.categoryId!==value.categoryId || last.status!==value.status ||
-        last.at!==value.updatedAt || !next.expenseCategories.some(cat=>cat.id===value.categoryId && (!cat.archived || old?.categoryId===cat.id)))
+        last.at!==value.updatedAt || !next.expenseCategories.some(cat=>cat.id===value.categoryId && (!cat.archived || old?.categoryId===cat.id || historicalRoot)))
         throw new ApplyBlocked("domain","Wydatek wymaga spójnej historii i aktywnej kategorii.");
       next.expenses=put(next.expenses,value);
     } else if(kind==="shoppingItems") {

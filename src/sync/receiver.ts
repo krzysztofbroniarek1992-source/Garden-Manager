@@ -514,7 +514,7 @@ function simulate(c: ReceiverContext, admission?: AdmissionScope) {
         }
         const accounts = o.changes.some(change => keyParts(change.key).kind === "expenses") ?
           csvAccountPolicy(log, data.expenseProfiles) : undefined;
-        data=applyUnits(data,values,o,accounts); log.operations.push(o); ids.add(id); actions.push(id);
+        data=applyUnits(data,values,o,accounts,staged?.historicalExpenses); log.operations.push(o); ids.add(id); actions.push(id);
         row.stage="planned"; row.reason="";
         if (o.resolution) for (const p of ancestors) {
           const key=dotId(p); ids.add(key); resolved.set(key,o.id);

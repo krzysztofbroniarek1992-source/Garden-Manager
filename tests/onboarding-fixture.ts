@@ -61,6 +61,12 @@ export async function onboardingData() {
   s.saveShoppingItem({ ...newShoppingItem("Kora"), id: "purchase", jobId: scope.jobId }, null);
   s.shoppingAction("purchase", 1, "purchased");
   s.linkShoppingExpense("purchase", 2, "manual", 1);
+  const archived = { ...version, id: "supplies", name: "Dawne zakupy", archived: false };
+  s.saveExpenseCategory(archived, null);
+  const old = data.expenses.find(item => item.id === "manual")!;
+  s.saveExpense({ ...old, categoryId: archived.id }, old);
+  const category = data.expenseCategories.find(item => item.id === archived.id)!;
+  s.saveExpenseCategory({ ...category, archived: true }, category);
   const options = defaultOptions();
   options.mapping = { ...options.mapping, date: 0, amount: 1, counterparty: 2, description: 3, transactionId: 4 };
   s.saveExpenseProfile({ ...version, id: "bank", name: "Synthetic", archived: false, options,

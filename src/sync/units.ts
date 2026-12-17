@@ -21,9 +21,9 @@ export function eligibilityUnits(data:Data,o:Operation) {
   eligibility(data,o.changes.filter(c=>!isFinance(c.key)));
   financeEligibility(data,o);
 }
-export function applyUnits(data:Data,values:Map<string,Json>,o:Operation, accounts?: AccountPolicy) {
+export function applyUnits(data:Data,values:Map<string,Json>,o:Operation, accounts?: AccountPolicy, historicalExpenses?: ReadonlySet<string>) {
   const basic=new Map([...values].filter(([key])=>!isFinance(key)));
   const finance=new Map([...values].filter(([key])=>isFinance(key)));
   const next=basic.size ? applyBasic(data,basic) : data;
-  return finance.size ? applyFinance(next,finance,o,accounts) : next;
+  return finance.size ? applyFinance(next,finance,o,accounts,historicalExpenses) : next;
 }
